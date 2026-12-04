@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b3d2e">
+<title>IOL Stock Scanner</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+  :root{
+    --bg:#0e1512; --panel:#16201c; --line:#26332d; --text:#eaf3ee; --muted:#93a59c;
+    --ok:#2fd98a; --warn:#ffb020; --bad:#ff5252; --accent:#7cf2b8;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;background:var(--bg);color:var(--text);font:15px/1.35 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  body{padding-bottom:env(safe-area-inset-bottom)}
+  header{display:flex;gap:8px;align-items:center;padding:10px 12px;background:#0b3d2e;position:sticky;top:0;z-index:5}
+  header input{flex:1;min-width:0;background:#0f4a38;border:1px solid #1f6b52;color:#fff;border-radius:10px;padding:9px 10px;font-size:15px}
+  header input::placeholder{color:#8fc4ad}
+  .count{min-width:64px;text-align:center;background:#062a1f;border-radius:10px;padding:4px 8px}
+  .count b{display:block;font-size:24px;line-height:1.05;color:var(--accent)}
+  .count small{font-size:11px;color:#9fd8bf}
+
+  #cam{position:relative;background:#000;aspect-ratio:4/3;max-height:46vh;width:100%;overflow:hidden}
+  #cam video{width:100%;height:100%;object-fit:cover;display:block}
+  #frame{position:absolute;left:12%;right:12%;top:20%;bottom:20%;border-radius:14px;
+         box-shadow:0 0 0 999px rgba(0,0,0,.45);transition:box-shadow .15s}
+  .corner{position:absolute;width:28px;height:28px;border:4px solid var(--accent)}
+  .c1{left:-2px;top:-2px;border-right:0;border-bottom:0;border-radius:12px 0 0 0}
+  .c2{right:-2px;top:-2px;border-left:0;border-bottom:0;border-radius:0 12px 0 0}
+  .c3{left:-2px;bottom:-2px;border-right:0;border-top:0;border-radius:0 0 0 12px}
+  .c4{right:-2px;bottom:-2px;border-left:0;border-top:0;border-radius:0 0 12px 0}
+  #laser{position:absolute;left:6%;right:6%;top:50%;height:2px;background:#ff3b3b;box-shadow:0 0 10px #ff3b3b;animation:sweep 1.6s ease-in-out infinite alternate}
+  @keyframes sweep{from{top:18%}to{top:82%}}
+  #frame.hit-ok{box-shadow:0 0 0 999px rgba(20,160,90,.55)}
+  #frame.hit-dup{box-shadow:0 0 0 999px rgba(200,30,30,.6)}
+  #frame.hit-warn{box-shadow:0 0 0 999px rgba(220,140,0,.6)}
+  #camMsg{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center;padding:20px;background:#000}
+  #camMsg p{margin:0;color:#cfd8d3;max-width:320px}
+  .camtools{position:absolute;right:8px;top:8px;display:flex;flex-direction:column;gap:8px}
+  .camtools button{width:44px;height:44px;border-radius:50%;border:0;background:rgba(0,0,0,.55);color:#fff;font-size:20px}
+  .camtools button.on{background:#ffd54a;color:#000}
+  #zoomWrap{position:absolute;left:12px;right:64px;bottom:8px;display:none;align-items:center;gap:8px;color:#fff;font-size:12px}
+  #zoomWrap input{flex:1}
+  #engine{position:absolute;left:8px;top:8px;font-size:11px;background:rgba(0,0,0,.5);padding:3px 7px;border-radius:8px;color:#bfe}
+
+  #last{margin:10px 12px;padding:12px;border-radius:14px;background:var(--panel);border:2px solid var(--line);min-height:84px}
+  #last.ok{border-color:var(--ok)} #last.dup{border-color:var(--bad);background:#2a1414} #last.warn{border-color:var(--warn);background:#2a2110}
+  #last .status{font-weight:700;font-size:13px;letter-spacing:.04em}
+  #last.ok .status{color:var(--ok)} #last.dup .status{color:var(--bad)} #last.warn .status{color:var(--warn)}
+  #last .big{font-size:22px;font-weight:700;margin-top:4px;font-variant-numeric:tabular-nums}
+  #last .sub{color:var(--muted);font-size:13px;margin-top:2px;word-break:break-all}
+
+  .bar{display:flex;gap:8px;padding:0 12px;flex-wrap:wrap}
+  .bar input{flex:1;min-width:0;background:var(--panel);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:11px 10px;font-size:15px}
+  button.btn{border:0;border-radius:12px;padding:12px 14px;font-size:15px;font-weight:600;background:#24322c;color:var(--text)}
+  button.primary{background:var(--ok);color:#00170c}
+  button.danger{background:#3a1717;color:#ffb3b3}
+  .actions{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;padding:10px 12px}
+  .actions .btn{padding:13px 6px;font-size:14px}
+
+  .stats{display:flex;gap:6px;padding:0 12px 6px;flex-wrap:wrap}
+  .chip{font-size:12px;padding:4px 9px;border-radius:20px;background:#1d2a24;color:var(--muted)}
+  .chip.bad{background:#3a1717;color:#ff9c9c} .chip.warn{background:#3a2c10;color:#ffd27a}
+
+  #list{list-style:none;margin:0;padding:0 12px 90px}
+  #list li{display:grid;grid-template-columns:44px 1fr auto;gap:10px;align-items:center;padding:10px 4px;border-bottom:1px solid var(--line)}
+  #list .n{font-weight:700;color:var(--muted);text-align:right;font-variant-numeric:tabular-nums}
+  #list .sn{font-weight:600;font-variant-numeric:tabular-nums}
+  #list .meta{font-size:13px;color:var(--muted)}
+  #list .tag{font-size:11px;font-weight:700;padding:3px 7px;border-radius:8px;margin-left:4px;white-space:nowrap}
+  .t-exp{background:#4a1515;color:#ff9c9c} .t-short{background:#4a3510;color:#ffd27a} .t-inc{background:#203a52;color:#9fd0ff}
+  #list li .edit{background:none;border:0;color:var(--muted);font-size:20px;padding:6px}
+  .empty{color:var(--muted);text-align:center;padding:24px}
+
+  dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:16px;width:min(92vw,420px);padding:16px}
+  dialog::backdrop{background:rgba(0,0,0,.6)}
+  dialog h3{margin:0 0 10px}
+  dialog label{display:block;font-size:12px;color:var(--muted);margin:10px 0 4px}
+  dialog input{width:100%;background:#0e1512;border:1px solid var(--line);color:var(--text);border-radius:10px;padding:10px;font-size:16px}
+  dialog .row{display:flex;gap:8px;margin-top:16px}
+  dialog .row .btn{flex:1}
+  dialog .raw{font-size:11px;color:var(--muted);word-break:break-all;margin-top:10px;font-family:monospace}
+  .help{font-size:13px;color:var(--muted);padding:4px 12px 0}
+</style>
+</head>
+<body>
+<header>
+  <input id="customer" placeholder="Customer / hospital name" autocomplete="off">
+  <div class="count"><b id="total">0</b><small>scanned</small></div>
+</header>
+
+<div id="cam">
+  <video id="video" playsinline muted></video>
+  <div id="frame"><span class="corner c1"></span><span class="corner c2"></span><span class="corner c3"></span><span class="corner c4"></span><div id="laser"></div></div>
+  <div id="engine"></div>
+  <div class="camtools">
+    <button id="torchBtn" title="Torch" hidden>🔦</button>
+    <button id="pauseBtn" title="Pause">⏸</button>
+  </div>
+  <div id="zoomWrap">Zoom <input type="range" id="zoom" step="0.1"></div>
+  <div id="camMsg">
+    <p>Point the box inside the frame at the <b>UDI code</b> on the front label (big square code next to (01)…). Each box beeps once.</p>
+    <button class="btn primary" id="startBtn">▶ Start scanning</button>
+  </div>
+</div>
+
+<div id="last"><div class="status">READY</div><div class="big">—</div><div class="sub">Serial, power and expiry of the last box appear here</div></div>
+
+<div class="bar">
+  <input id="manual" placeholder="Type serial, or use a USB/Bluetooth scanner" autocomplete="off" enterkeyhint="done">
+  <button class="btn" id="addBtn">Add</button>
+</div>
+
+<div class="actions">
+  <button class="btn primary" id="exportBtn">⬇ Excel</button>
+  <button class="btn" id="shareBtn">↗ Share</button>
+  <button class="btn" id="undoBtn">↶ Undo</button>
+</div>
+<div class="stats" id="stats"></div>
+<ul id="list"></ul>
+<div class="actions" style="grid-template-columns:1fr 1fr;padding-bottom:30px">
+  <button class="btn" id="soundBtn">🔊 Sound on</button>
+  <button class="btn danger" id="newBtn">New audit</button>
+</div>
+
+<dialog id="editDlg">
+  <form method="dialog" id="editForm">
+    <h3 id="editTitle">Edit</h3>
+    <label>Serial number</label><input id="eSn" autocomplete="off">
+    <label>Power (e.g. +23.0D)</label><input id="ePow" autocomplete="off">
+    <label>Expiry (YYYY/MM)</label><input id="eExp" autocomplete="off" placeholder="2029/06">
+    <div class="raw" id="eRaw"></div>
+    <div class="row">
+      <button class="btn danger" value="delete">Delete</button>
+      <button class="btn" value="cancel">Cancel</button>
+      <button class="btn primary" value="save">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="parser.js"></script>
+<script src="xlsx.mini.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
