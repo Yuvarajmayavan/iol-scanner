@@ -8,6 +8,15 @@
   // ---------- state ----------
   let state = load(KEY, { customer: '', started: Date.now(), rows: [] });
   let prefs = load(PREF, { sound: true, zoom: null });
+  // Lens type (UDI-DI / GTIN) -> power, confirmed by the user once per lens type
+  const GMAP = 'iolAudit.gtinPower';
+  let gmap = load(GMAP, {});
+  function saveGmap() { try { localStorage.setItem(GMAP, JSON.stringify(gmap)); } catch (e) {} }
+  function setPower(r, v) { r.power = v; r.powerText = v == null ? '' : P.fmtPower(v); }
+  function applyGmap(gtin) {
+    if (!gtin || gmap[gtin] == null) return;
+    state.rows.forEach((x) => { if (x.gtin === gtin) setPower(x, gmap[gtin]); });
+  }
   function load(k, d) { try { return Object.assign(d, JSON.parse(localStorage.getItem(k) || 'null') || {}); } catch (e) { return d; } }
   function save() { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { toastStatus('warn', 'STORAGE FULL', 'Export now — phone storage could not save', ''); } }
   function savePrefs() { try { localStorage.setItem(PREF, JSON.stringify(prefs)); } catch (e) {} }
@@ -45,7 +54,9 @@
     const f = [], st = P.expiryStatus(r.exp);
     if (st === 'expired') f.push('EXPIRED'); else if (st === 'short') f.push('SHORT EXPIRY');
     if (r.kind === 'other') f.push('OTHER CODE');
-    else if (!r.sn) f.push('NO SERIAL'); else if (incomplete(r)) f.push('INCOMPLETE');
+    else if (!r.sn) f.push('NO SERIAL');
+    else if (r.kind === 'udi' && !r.powerText) f.push('NO POWER');
+    else if (incomplete(r)) f.push('INCOMPLETE');
     return f;
   }
 
@@ -82,7 +93,7 @@
     const idx = state.rows.findIndex((x) => (x.sn || x.raw) === key);
     if (idx >= 0) {
       const ex = state.rows[idx];
-      if (r.kind === 'udi' && incomplete(ex)) {                       // upgrade serial-only row
+      if (r.kind === 'udi' && ex.kind !== 'udi' && incomplete(ex)) {                       // upgrade serial-only row
         Object.assign(ex, { full: P.fullContent(r.raw), power: r.power, powerText: r.powerText, exp: r.expiry, lot: r.lot, gtin: r.gtin, mfg: r.mfg, raw: r.raw, kind: 'udi' });
         save(); render(); announce(ex, idx, 'UPDATED');
         return;
@@ -92,11 +103,40 @@
       toastStatus('dup', 'DUPLICATE — ALREADY SCANNED AS #' + (idx + 1), content(ex) || ex.raw, 'Not added again. Keep this box aside.');
       return;
     }
+    if (r.gtin && gmap[r.gtin] != null) { r.power = gmap[r.gtin]; r.powerText = P.fmtPower(r.power); }
     const row = { full: P.fullContent(r.raw), sn: r.serial, power: r.power, powerText: r.powerText, exp: r.expiry, lot: r.lot, gtin: r.gtin, mfg: r.mfg, raw: r.raw, kind: r.kind, t: now };
     state.rows.push(row);
     save(); render();
     announce(row, state.rows.length - 1, 'ADDED');
+    nextPowerAsk();
   }
+
+  // ---------- ask power once per new lens type ----------
+  const skipped = new Set();
+  let askRow = null;
+  function nextPowerAsk() {
+    if (askRow || $('editDlg').open) return;
+    const r = state.rows.find((x) => x.kind === 'udi' && x.gtin && gmap[x.gtin] == null && !skipped.has(x.gtin));
+    if (!r) return;
+    askRow = r; paused = true;
+    $('pSn').textContent = 'SN ' + (r.sn || '—') + ' · LOT ' + (r.lot || '—') + ' · Exp ' + (r.exp || '—');
+    $('pGtin').textContent = 'Lens type code (UDI-DI): ' + r.gtin;
+    $('pPow').value = r.powerText ? r.powerText.replace('D', '') : '';
+    $('powDlg').showModal();
+    setTimeout(() => { $('pPow').focus(); $('pPow').select(); }, 50);
+  }
+  $('powDlg').addEventListener('close', () => {
+    const r = askRow; askRow = null;
+    if (r) {
+      const pm = $('pPow').value.replace(/\s/g, '').match(/^([+-]?\d{1,2}(?:\.\d{1,2})?)/);
+      if ($('powDlg').returnValue === 'save' && pm) {
+        gmap[r.gtin] = parseFloat(pm[1]); saveGmap(); applyGmap(r.gtin); save(); render();
+        toastStatus('ok', 'POWER SAVED FOR THIS LENS TYPE', P.fmtPower(gmap[r.gtin]), 'Every box with code ' + r.gtin + ' now gets this power automatically');
+      } else skipped.add(r.gtin);
+    }
+    paused = false; holdUntil = Date.now() + 800;
+    nextPowerAsk();
+  });
 
   function announce(row, idx, verb) {
     const f = flagsOf(row);
@@ -104,6 +144,7 @@
     fb(cls);
     let note = fullOf(row);
     if (f.includes('INCOMPLETE')) note = 'Only serial read — scan the big UDI code on this box to add power & expiry';
+    if (f.includes('NO POWER')) note = 'Power is not in this code — tap ✎ and type it once for this lens type';
     if (f.includes('OTHER CODE')) note = 'Not a UDI code — full content saved as scanned';
     toastStatus(cls, '#' + (idx + 1) + ' ' + verb + (f.length ? ' · ' + f.join(' · ') : ' ✓'), content(row) || row.raw, note);
   }
@@ -118,7 +159,7 @@
     let nExp = 0, nShort = 0, nInc = 0;
     for (let i = rows.length - 1; i >= 0; i--) {
       const r = rows[i], f = flagsOf(r);
-      if (f.includes('EXPIRED')) nExp++; if (f.includes('SHORT EXPIRY')) nShort++; if (f.includes('INCOMPLETE') || f.includes('NO SERIAL') || f.includes('OTHER CODE')) nInc++;
+      if (f.includes('EXPIRED')) nExp++; if (f.includes('SHORT EXPIRY')) nShort++; if (f.includes('INCOMPLETE') || f.includes('NO SERIAL') || f.includes('OTHER CODE') || f.includes('NO POWER')) nInc++;
       const li = document.createElement('li');
       const tags = f.map((x) => '<span class="tag ' + (x === 'EXPIRED' ? 't-exp' : x === 'SHORT EXPIRY' ? 't-short' : 't-inc') + '">' + x + '</span>').join('');
       li.innerHTML = '<div class="n">' + (i + 1) + '</div><div><div class="sn"></div><div class="meta"></div></div><button class="edit" aria-label="Edit">✎</button>';
@@ -153,7 +194,8 @@
     } else if (v === 'save') {
       r.sn = $('eSn').value.trim();
       const pm = $('ePow').value.replace(/\s/g, '').match(/^([+-]?\d{1,2}(?:\.\d{1,2})?)/);
-      r.power = pm ? parseFloat(pm[1]) : null; r.powerText = pm ? P.fmtPower(r.power) : '';
+      setPower(r, pm ? parseFloat(pm[1]) : null);
+      if (r.gtin && r.power != null) { gmap[r.gtin] = r.power; saveGmap(); applyGmap(r.gtin); }
       const em = $('eExp').value.trim().match(/^(20\d{2})\s*[\/.-]\s*(\d{1,2})$/) || null;
       const em2 = em ? null : $('eExp').value.trim().match(/^(\d{1,2})\s*[\/.-]\s*(20\d{2})$/);
       r.exp = em ? em[1] + '/' + em[2].padStart(2, '0') : em2 ? em2[2] + '/' + em2[1].padStart(2, '0') : $('eExp').value.trim();
@@ -354,7 +396,13 @@
   $('customer').value = state.customer || '';
   $('customer').addEventListener('input', () => { state.customer = $('customer').value; save(); });
 
+  Object.keys(gmap).forEach(applyGmap);
   render();
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
-  window.__iol = { handleRaw, state: () => state, buildXlsx }; // for testing
+  setTimeout(nextPowerAsk, 300);
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    const hadCtrl = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => reg.update()).catch(() => {});
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadCtrl && !running) location.reload(); });
+  }
+  window.__iol = { gmap: () => gmap, handleRaw, state: () => state, buildXlsx }; // for testing
 })();

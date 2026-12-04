@@ -141,8 +141,22 @@
   </form>
 </dialog>
 
-<script src="parser.js"></script>
-<script src="xlsx.mini.min.js"></script>
-<script src="app.js"></script>
+<dialog id="powDlg">
+  <form method="dialog">
+    <h3>New lens type — enter power</h3>
+    <p class="help" style="padding:0">This lens code doesn't carry the power. Type the <b>Diopter</b> printed on this box once; every box of the same type gets it automatically.</p>
+    <div class="raw" id="pSn"></div>
+    <div class="raw" id="pGtin"></div>
+    <label>Power (D)</label><input id="pPow" inputmode="decimal" autocomplete="off" placeholder="e.g. 21.5">
+    <div class="row">
+      <button class="btn" value="skip">Skip</button>
+      <button class="btn primary" value="save">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="parser.js?v=3"></script>
+<script src="xlsx.mini.min.js?v=3"></script>
+<script src="app.js?v=3"></script>
 </body>
 </html>

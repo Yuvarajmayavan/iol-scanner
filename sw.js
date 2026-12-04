@@ -1,4 +1,4 @@
-const CACHE = 'iol-scanner-v2';
+const CACHE = 'iol-scanner-v3';
 const FILES = ['./', 'index.html', 'app.js', 'parser.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png',
   'xlsx.mini.min.js', 'barcode-ponyfill.js', 'zxing_reader.wasm'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())); });
@@ -6,6 +6,6 @@ self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then((ks) =
 // Network first (gets updates), cache fallback (works offline at the customer site)
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
-  e.respondWith(fetch(e.request).then((r) => { const copy = r.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); return r; })
+  e.respondWith(fetch(e.request, { cache: 'no-cache' }).then((r) => { const copy = r.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); return r; })
     .catch(() => caches.match(e.request, { ignoreSearch: true })));
 });
