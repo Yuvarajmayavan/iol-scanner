@@ -21,12 +21,13 @@
   function parseGS1(raw) {
     const s = clean(raw);
     if (!s) return null;
-    const out = {};
+    const out = {}; const order = [];
+    Object.defineProperty(out, '_order', { value: order, enumerable: false });
     // Human-readable form: (01)0890...(11)250700(17)290600(10)HC..(21)123
     if (/^\(\d{2,4}\)/.test(s)) {
       const re = /\((\d{2,4})\)\s*([^(]*)/g;
       let m;
-      while ((m = re.exec(s))) out[m[1]] = m[2].replace(GS, '').trim();
+      while ((m = re.exec(s))) { out[m[1]] = m[2].replace(GS, '').trim(); order.push(m[1]); }
       return out['01'] || out['21'] || out['10'] ? out : null;
     }
     if (!/^(01|02|00)\d{14}/.test(s) && !/^(10|21|17|11)/.test(s)) return null;
@@ -37,13 +38,13 @@
       if (FIXED[a2]) {
         const v = s.substr(i + 2, FIXED[a2]);
         if (v.length !== FIXED[a2] || !/^\d+$/.test(v)) break;
-        out[a2] = v; i += 2 + FIXED[a2]; continue;
+        out[a2] = v; order.push(a2); i += 2 + FIXED[a2]; continue;
       }
       const ai = VAR3.includes(a3) ? a3 : (VAR2.includes(a2) ? a2 : null);
       if (!ai) break;
       let j = s.indexOf(GS, i + ai.length);
       if (j < 0) j = s.length;
-      out[ai] = s.substring(i + ai.length, j);
+      out[ai] = s.substring(i + ai.length, j); order.push(ai);
       i = j;
     }
     if (!out['01'] && !out['21']) return null;
@@ -57,7 +58,7 @@
     const lot = o['10'];
     let m = lot.match(/^([A-Z]{2}\d{2}[A-Z]\d{8})21(\d{5,15})$/); // Biotech lot pattern
     if (!m && lot.length > 20) m = lot.match(/^(.{6,20}?)21(\d{6,12})$/);
-    if (m) { o['10'] = m[1]; o['21'] = m[2]; }
+    if (m) { o['10'] = m[1]; o['21'] = m[2]; if (o._order) { const k = o._order.indexOf('10'); o._order.splice(k + 1, 0, '21'); } }
   }
 
   function fmtPower(v) {
@@ -107,6 +108,18 @@
     return (r.serial || r.power != null || r.expiry) ? r : null;
   }
 
+  // Full code content as text: GS1 codes in label form (01)...(11)...(17)...(10)...(21)...
+  // other codes as scanned, minus control characters Excel cannot store
+  function fullContent(raw) {
+    const g = parseGS1(raw);
+    if (g) {
+      const keys = (g._order && g._order.length) ? g._order : Object.keys(g);
+      const seen = {};
+      return keys.filter((k) => !seen[k] && (seen[k] = 1)).map((k) => '(' + k + ')' + g[k]).join('');
+    }
+    return String(raw || '').replace(/\x1d/g, ' ').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '').trim();
+  }
+
   /* Main entry. Returns:
      {kind:'udi'|'serial'|'text'|'unknown', serial, power(number|null), powerText, expiry, lot, gtin, mfg, raw} */
   function parse(raw) {
@@ -147,7 +160,7 @@
     return 'ok';
   }
 
-  const api = { parse, parseGS1, powerFromLot, fmtPower, yymmddToExpiry, expiryStatus, GS };
+  const api = { parse, fullContent, parseGS1, powerFromLot, fmtPower, yymmddToExpiry, expiryStatus, GS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.IOLParser = api;
 })(typeof window !== 'undefined' ? window : globalThis);

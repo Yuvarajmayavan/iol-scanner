@@ -39,11 +39,13 @@
 
   // ---------- rows ----------
   const content = (r) => [r.sn, r.powerText, r.exp].filter(Boolean).join(', ');
+  const fullOf = (r) => r.full || P.fullContent(r.raw);
   const incomplete = (r) => !r.powerText || !r.exp;
   function flagsOf(r) {
     const f = [], st = P.expiryStatus(r.exp);
     if (st === 'expired') f.push('EXPIRED'); else if (st === 'short') f.push('SHORT EXPIRY');
-    if (!r.sn) f.push('NO SERIAL'); else if (incomplete(r)) f.push('INCOMPLETE');
+    if (r.kind === 'other') f.push('OTHER CODE');
+    else if (!r.sn) f.push('NO SERIAL'); else if (incomplete(r)) f.push('INCOMPLETE');
     return f;
   }
 
@@ -58,11 +60,9 @@
     const r = P.parse(raw);
 
     if (r.kind === 'unknown') {
-      if (source === 'camera' && now - lastUnknownAt < 3000) return;
-      lastUnknownAt = now; lastRaw = raw; lastRawAt = now;
-      fb('dup');
-      toastStatus('dup', 'NOT AN IOL UDI CODE — NOT ADDED', raw.slice(0, 60), 'Scan the square UDI code on the front label (next to (01)…).');
-      return;
+      if (source === 'camera' && now - lastUnknownAt < 1500) return;
+      lastUnknownAt = now;
+      r.kind = 'other';                                               // not a UDI code: save its full content as is
     }
 
     // camera saw only the small "Serial Number" code: wait briefly in case the UDI code is read too
@@ -83,7 +83,7 @@
     if (idx >= 0) {
       const ex = state.rows[idx];
       if (r.kind === 'udi' && incomplete(ex)) {                       // upgrade serial-only row
-        Object.assign(ex, { power: r.power, powerText: r.powerText, exp: r.expiry, lot: r.lot, gtin: r.gtin, mfg: r.mfg, raw: r.raw, kind: 'udi' });
+        Object.assign(ex, { full: P.fullContent(r.raw), power: r.power, powerText: r.powerText, exp: r.expiry, lot: r.lot, gtin: r.gtin, mfg: r.mfg, raw: r.raw, kind: 'udi' });
         save(); render(); announce(ex, idx, 'UPDATED');
         return;
       }
@@ -92,7 +92,7 @@
       toastStatus('dup', 'DUPLICATE — ALREADY SCANNED AS #' + (idx + 1), content(ex) || ex.raw, 'Not added again. Keep this box aside.');
       return;
     }
-    const row = { sn: r.serial, power: r.power, powerText: r.powerText, exp: r.expiry, lot: r.lot, gtin: r.gtin, mfg: r.mfg, raw: r.raw, kind: r.kind, t: now };
+    const row = { full: P.fullContent(r.raw), sn: r.serial, power: r.power, powerText: r.powerText, exp: r.expiry, lot: r.lot, gtin: r.gtin, mfg: r.mfg, raw: r.raw, kind: r.kind, t: now };
     state.rows.push(row);
     save(); render();
     announce(row, state.rows.length - 1, 'ADDED');
@@ -102,8 +102,9 @@
     const f = flagsOf(row);
     const cls = f.length ? 'warn' : 'ok';
     fb(cls);
-    let note = 'LOT ' + (row.lot || '—');
+    let note = fullOf(row);
     if (f.includes('INCOMPLETE')) note = 'Only serial read — scan the big UDI code on this box to add power & expiry';
+    if (f.includes('OTHER CODE')) note = 'Not a UDI code — full content saved as scanned';
     toastStatus(cls, '#' + (idx + 1) + ' ' + verb + (f.length ? ' · ' + f.join(' · ') : ' ✓'), content(row) || row.raw, note);
   }
 
@@ -117,12 +118,12 @@
     let nExp = 0, nShort = 0, nInc = 0;
     for (let i = rows.length - 1; i >= 0; i--) {
       const r = rows[i], f = flagsOf(r);
-      if (f.includes('EXPIRED')) nExp++; if (f.includes('SHORT EXPIRY')) nShort++; if (f.includes('INCOMPLETE') || f.includes('NO SERIAL')) nInc++;
+      if (f.includes('EXPIRED')) nExp++; if (f.includes('SHORT EXPIRY')) nShort++; if (f.includes('INCOMPLETE') || f.includes('NO SERIAL') || f.includes('OTHER CODE')) nInc++;
       const li = document.createElement('li');
       const tags = f.map((x) => '<span class="tag ' + (x === 'EXPIRED' ? 't-exp' : x === 'SHORT EXPIRY' ? 't-short' : 't-inc') + '">' + x + '</span>').join('');
       li.innerHTML = '<div class="n">' + (i + 1) + '</div><div><div class="sn"></div><div class="meta"></div></div><button class="edit" aria-label="Edit">✎</button>';
-      li.querySelector('.sn').textContent = r.sn || r.raw.slice(0, 30);
-      li.querySelector('.meta').innerHTML = esc([r.powerText || '?', r.exp ? 'Exp ' + r.exp : 'Exp ?'].join(' · ')) + tags;
+      li.querySelector('.sn').textContent = r.sn || fullOf(r).slice(0, 40);
+      li.querySelector('.meta').innerHTML = (r.kind === 'other' ? '' : esc([r.powerText || '?', r.exp ? 'Exp ' + r.exp : 'Exp ?'].join(' · '))) + tags;
       li.querySelector('.edit').onclick = () => openEdit(i);
       frag.appendChild(li);
     }
@@ -296,19 +297,19 @@
   }
   function buildXlsx() {
     const X = window.XLSX, wb = X.utils.book_new();
-    const a1 = [['S.No', 'Scanned Content (Serial No, Power, Expiry)']];
-    state.rows.forEach((r, i) => a1.push([i + 1, content(r) || r.raw]));
-    const s1 = X.utils.aoa_to_sheet(a1); s1['!cols'] = [{ wch: 6 }, { wch: 42 }];
+    const a1 = [['S.No', 'Scanned Content']];
+    state.rows.forEach((r, i) => a1.push([i + 1, fullOf(r)]));
+    const s1 = X.utils.aoa_to_sheet(a1); s1['!cols'] = [{ wch: 6 }, { wch: 75 }];
     X.utils.book_append_sheet(wb, s1, 'Audit');
 
-    const a2 = [['S.No', 'Serial No', 'Power', 'Expiry', 'Status', 'LOT', 'UDI-DI (GTIN)', 'Mfg', 'Scan time']];
-    state.rows.forEach((r, i) => a2.push([i + 1, r.sn, r.powerText, r.exp, flagsOf(r).join(', ') || 'OK', r.lot, r.gtin, r.mfg, new Date(r.t).toLocaleString('en-IN')]));
-    const s2 = X.utils.aoa_to_sheet(a2); s2['!cols'] = [6, 14, 9, 10, 18, 16, 17, 9, 22].map((w) => ({ wch: w }));
+    const a2 = [['S.No', 'Serial No', 'Power', 'Expiry', 'Status', 'LOT', 'UDI-DI (GTIN)', 'Mfg', 'Scan time', 'Scanned Content']];
+    state.rows.forEach((r, i) => a2.push([i + 1, r.sn, r.powerText, r.exp, flagsOf(r).join(', ') || 'OK', r.lot, r.gtin, r.mfg, new Date(r.t).toLocaleString('en-IN'), fullOf(r)]));
+    const s2 = X.utils.aoa_to_sheet(a2); s2['!cols'] = [6, 14, 9, 10, 18, 16, 17, 9, 22, 75].map((w) => ({ wch: w }));
     X.utils.book_append_sheet(wb, s2, 'Details');
 
     const by = {};
     state.rows.forEach((r) => {
-      const k = r.powerText || '(no power)';
+      const k = r.powerText || (r.kind === 'other' ? '(other code)' : '(no power)');
       by[k] = by[k] || { q: 0, e: 0, s: 0, p: r.power == null ? 999 : r.power };
       by[k].q++; const st = P.expiryStatus(r.exp); if (st === 'expired') by[k].e++; if (st === 'short') by[k].s++;
     });
