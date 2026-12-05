@@ -19,6 +19,34 @@
   header{display:flex;gap:8px;align-items:center;padding:10px 12px;background:#0b3d2e;position:sticky;top:0;z-index:5}
   header input{flex:1;min-width:0;background:#0f4a38;border:1px solid #1f6b52;color:#fff;border-radius:10px;padding:9px 10px;font-size:15px}
   header input::placeholder{color:#8fc4ad}
+  .hbtn{width:44px;height:44px;flex:none;border:0;border-radius:10px;background:#0f4a38;color:#fff;font-size:22px}
+  .listhead{display:flex;gap:8px;align-items:center;padding:6px 12px 8px}
+  .listhead input{flex:1;min-width:0;background:var(--panel);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:10px;font-size:16px}
+  #auditName{background:none;border:0;color:var(--accent);font-weight:700;font-size:15px;padding:10px 12px 0;text-align:left;width:100%}
+  button.chip{border:0;font:inherit;font-size:12px;cursor:pointer}
+  .chip.sel{outline:2px solid var(--accent);color:var(--text)}
+  .stats{padding-bottom:8px}
+  dialog.full{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;margin:0;border-radius:0;border:0;padding:0;display:none;flex-direction:column}
+  dialog.full[open]{display:flex}
+  .dhead{display:flex;align-items:center;gap:8px;padding:12px;background:#0b3d2e;padding-top:max(12px,env(safe-area-inset-top))}
+  .dhead h3{flex:1;margin:0;font-size:18px}
+  .dbody{flex:1;overflow:auto;padding:12px;padding-bottom:max(20px,env(safe-area-inset-bottom))}
+  #libList{list-style:none;margin:10px 0 0;padding:0}
+  .aud{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px;margin-bottom:10px}
+  .aud.cur{border-color:var(--ok)}
+  .aname{font-weight:700;font-size:16px}
+  .ainfo{cursor:pointer}
+  .ainfo .meta{font-size:13px;color:var(--muted);margin-top:2px}
+  .abtns{display:flex;gap:6px;margin-top:10px;flex-wrap:wrap}
+  .btn.sm{padding:9px 12px;font-size:13px;min-height:40px}
+  .libtools{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .libinfo{font-size:12px;color:var(--muted);margin-top:8px}
+  .sumt{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+  .sumt th,.sumt td{text-align:right;padding:9px 6px;border-bottom:1px solid var(--line)}
+  .sumt th:first-child,.sumt td:first-child{text-align:left}
+  .sumt th{color:var(--muted);font-size:12px;font-weight:600}
+  .sumt tr[data-k]{cursor:pointer}
+  .sumt td.bad{color:var(--bad);font-weight:700} .sumt td.warn{color:var(--warn);font-weight:700}
   .count{min-width:64px;text-align:center;background:#062a1f;border-radius:10px;padding:4px 8px}
   .count b{display:block;font-size:24px;line-height:1.05;color:var(--accent)}
   .count small{font-size:11px;color:#9fd8bf}
@@ -88,6 +116,7 @@
 </head>
 <body>
 <header>
+  <button id="libBtn" class="hbtn" aria-label="Saved audits">☰</button>
   <input id="customer" placeholder="Customer / hospital name" autocomplete="off">
   <div class="count"><b id="total">0</b><small>scanned</small></div>
 </header>
@@ -119,12 +148,41 @@
   <button class="btn" id="shareBtn">↗ Share</button>
   <button class="btn" id="undoBtn">↶ Undo</button>
 </div>
+<button id="auditName" title="Open saved audits">Untitled audit</button>
+<div class="listhead">
+  <input id="search" type="search" placeholder="Search serial, power, LOT…" autocomplete="off">
+  <button class="btn" id="sumBtn">Σ Summary</button>
+</div>
 <div class="stats" id="stats"></div>
 <ul id="list"></ul>
 <div class="actions" style="grid-template-columns:1fr 1fr;padding-bottom:30px">
   <button class="btn" id="soundBtn">🔊 Sound on</button>
-  <button class="btn danger" id="newBtn">New audit</button>
+  <button class="btn" id="newBtn">＋ New audit</button>
 </div>
+
+<dialog id="libDlg" class="full">
+  <div class="dhead"><h3>Saved audits</h3><button class="btn" id="libClose">✕ Close</button></div>
+  <div class="dbody">
+    <div class="libtools">
+      <button class="btn primary" id="libNew">＋ New audit</button>
+      <button class="btn" id="libImport">⬆ Import Excel</button>
+    </div>
+    <div class="listhead" style="padding:10px 0 0"><input id="libSearch" type="search" placeholder="Search customer or serial" autocomplete="off"></div>
+    <div class="libinfo" id="libInfo"></div>
+    <ul id="libList"></ul>
+  </div>
+  <input type="file" id="importFile" accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+</dialog>
+
+<dialog id="sumDlg">
+  <form method="dialog">
+    <h3>Power summary</h3>
+    <div class="raw" id="sumTitle" style="margin:0 0 8px"></div>
+    <table class="sumt"><thead><tr><th>Power</th><th>Qty</th><th>Expired</th><th>≤6 mo</th></tr></thead><tbody id="sumBody"></tbody></table>
+    <p class="help" style="padding:8px 0 0">Tap a power to see those boxes.</p>
+    <div class="row"><button class="btn primary" value="close">Close</button></div>
+  </form>
+</dialog>
 
 <dialog id="editDlg">
   <form method="dialog" id="editForm">
@@ -155,8 +213,9 @@
   </form>
 </dialog>
 
-<script src="parser.js?v=3"></script>
-<script src="xlsx.mini.min.js?v=3"></script>
-<script src="app.js?v=3"></script>
+<script src="parser.js?v=4"></script>
+<script src="store.js?v=4"></script>
+<script src="xlsx.mini.min.js?v=4"></script>
+<script src="app.js?v=4"></script>
 </body>
 </html>

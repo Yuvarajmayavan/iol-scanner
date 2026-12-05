@@ -1,5 +1,5 @@
-const CACHE = 'iol-scanner-v3';
-const FILES = ['./', 'index.html', 'app.js', 'parser.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png',
+const CACHE = 'iol-scanner-v4';
+const FILES = ['./', 'index.html', 'app.js', 'parser.js', 'store.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png',
   'xlsx.mini.min.js', 'barcode-ponyfill.js', 'zxing_reader.wasm'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())); });

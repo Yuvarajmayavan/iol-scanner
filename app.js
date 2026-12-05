@@ -18,7 +18,21 @@
     state.rows.forEach((x) => { if (x.gtin === gtin) setPower(x, gmap[gtin]); });
   }
   function load(k, d) { try { return Object.assign(d, JSON.parse(localStorage.getItem(k) || 'null') || {}); } catch (e) { return d; } }
-  function save() { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { toastStatus('warn', 'STORAGE FULL', 'Export now — phone storage could not save', ''); } }
+  const newId = () => 'a' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const blankAudit = () => ({ id: newId(), customer: '', started: Date.now(), updated: Date.now(), rows: [] });
+  if (!state.id) state.id = newId();
+  const hasLib = !!(window.IOLStore && window.indexedDB);
+  let libTimer = null;
+  function flushLib() {
+    clearTimeout(libTimer); libTimer = null;
+    if (hasLib) return IOLStore.put(state).catch(() => toastStatus('warn', 'COULD NOT SAVE TO LIBRARY', 'Export to Excel now', ''));
+    return Promise.resolve();
+  }
+  function save() {
+    state.updated = Date.now();
+    try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { toastStatus('warn', 'STORAGE FULL', 'Export now — phone storage could not save', ''); }
+    clearTimeout(libTimer); libTimer = setTimeout(flushLib, 400);
+  }
   function savePrefs() { try { localStorage.setItem(PREF, JSON.stringify(prefs)); } catch (e) {} }
 
   // ---------- feedback ----------
@@ -150,16 +164,24 @@
   }
 
   // ---------- render ----------
+  let filter = 'all';
   function render() {
     const rows = state.rows;
     $('total').textContent = rows.length;
+    $('auditName').textContent = '📁 ' + (state.customer || 'Untitled audit') + '  ›  all audits';
     const ul = $('list'); ul.innerHTML = '';
-    if (!rows.length) { ul.innerHTML = '<li class="empty" style="display:block">No boxes scanned yet</li>'; }
     const frag = document.createDocumentFragment();
-    let nExp = 0, nShort = 0, nInc = 0;
+    let nExp = 0, nShort = 0, nInc = 0, shown = 0;
+    const q = ($('search').value || '').trim().toLowerCase().replace(/^\+/, '');
+    const isInc = (f) => f.includes('INCOMPLETE') || f.includes('NO SERIAL') || f.includes('OTHER CODE') || f.includes('NO POWER');
     for (let i = rows.length - 1; i >= 0; i--) {
       const r = rows[i], f = flagsOf(r);
-      if (f.includes('EXPIRED')) nExp++; if (f.includes('SHORT EXPIRY')) nShort++; if (f.includes('INCOMPLETE') || f.includes('NO SERIAL') || f.includes('OTHER CODE') || f.includes('NO POWER')) nInc++;
+      if (f.includes('EXPIRED')) nExp++; if (f.includes('SHORT EXPIRY')) nShort++; if (isInc(f)) nInc++;
+      if (filter === 'exp' && !f.includes('EXPIRED')) continue;
+      if (filter === 'short' && !f.includes('SHORT EXPIRY')) continue;
+      if (filter === 'inc' && !isInc(f)) continue;
+      if (q && ![r.sn, r.powerText, r.exp, r.lot, fullOf(r)].join(' ').toLowerCase().replace(/\+/g, '').includes(q)) continue;
+      shown++;
       const li = document.createElement('li');
       const tags = f.map((x) => '<span class="tag ' + (x === 'EXPIRED' ? 't-exp' : x === 'SHORT EXPIRY' ? 't-short' : 't-inc') + '">' + x + '</span>').join('');
       li.innerHTML = '<div class="n">' + (i + 1) + '</div><div><div class="sn"></div><div class="meta"></div></div><button class="edit" aria-label="Edit">✎</button>';
@@ -169,11 +191,14 @@
       frag.appendChild(li);
     }
     ul.appendChild(frag);
-    const chips = ['<span class="chip">Total ' + rows.length + '</span>'];
-    if (nExp) chips.push('<span class="chip bad">Expired ' + nExp + '</span>');
-    if (nShort) chips.push('<span class="chip warn">≤6 months ' + nShort + '</span>');
-    if (nInc) chips.push('<span class="chip">Incomplete ' + nInc + '</span>');
+    if (!shown) ul.innerHTML = '<li class="empty" style="display:block">' + (rows.length ? 'No boxes match this search / filter' : 'No boxes scanned yet') + '</li>';
+    const chip = (f, cls, label) => '<button class="chip ' + cls + (filter === f ? ' sel' : '') + '" data-f="' + f + '">' + label + '</button>';
+    const chips = [chip('all', '', 'All ' + rows.length)];
+    if (nExp || filter === 'exp') chips.push(chip('exp', 'bad', 'Expired ' + nExp));
+    if (nShort || filter === 'short') chips.push(chip('short', 'warn', '≤6 months ' + nShort));
+    if (nInc || filter === 'inc') chips.push(chip('inc', '', 'Incomplete ' + nInc));
     $('stats').innerHTML = chips.join('');
+    $('stats').querySelectorAll('button').forEach((b) => { b.onclick = () => { filter = b.dataset.f; render(); }; });
   }
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
@@ -281,7 +306,7 @@
   async function loop() {
     if (!running) return;
     const t0 = performance.now();
-    if (!paused && Date.now() > holdUntil && video.readyState >= 2 && video.videoWidth) {
+    if (!paused && !document.querySelector('dialog[open]') && Date.now() > holdUntil && video.readyState >= 2 && video.videoWidth) {
       try {
         const c = cropRect();
         if (canvas.width !== Math.round(c.w) || canvas.height !== Math.round(c.h)) { canvas.width = Math.round(c.w); canvas.height = Math.round(c.h); }
@@ -332,65 +357,182 @@
   $('addBtn').onclick = submitManual;
 
   // ---------- export ----------
-  function fileName() {
-    const d = new Date(), pad = (n) => String(n).padStart(2, '0');
-    const cust = (state.customer || 'Customer').replace(/[^A-Za-z0-9 _-]/g, '').trim().replace(/\s+/g, '_') || 'Customer';
+  function fileName(a) {
+    a = a || state;
+    const d = new Date(a.started || Date.now()), pad = (n) => String(n).padStart(2, '0');
+    const cust = (a.customer || 'Customer').replace(/[^A-Za-z0-9 _-]/g, '').trim().replace(/\s+/g, '_') || 'Customer';
     return 'IOL_Audit_' + cust + '_' + d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + '.xlsx';
   }
-  function buildXlsx() {
+  function buildXlsx(a) {
+    a = a || state;
     const X = window.XLSX, wb = X.utils.book_new();
     const a1 = [['S.No', 'Scanned Content']];
-    state.rows.forEach((r, i) => a1.push([i + 1, fullOf(r)]));
+    a.rows.forEach((r, i) => a1.push([i + 1, fullOf(r)]));
     const s1 = X.utils.aoa_to_sheet(a1); s1['!cols'] = [{ wch: 6 }, { wch: 75 }];
     X.utils.book_append_sheet(wb, s1, 'Audit');
 
     const a2 = [['S.No', 'Serial No', 'Power', 'Expiry', 'Status', 'LOT', 'UDI-DI (GTIN)', 'Mfg', 'Scan time', 'Scanned Content']];
-    state.rows.forEach((r, i) => a2.push([i + 1, r.sn, r.powerText, r.exp, flagsOf(r).join(', ') || 'OK', r.lot, r.gtin, r.mfg, new Date(r.t).toLocaleString('en-IN'), fullOf(r)]));
+    a.rows.forEach((r, i) => a2.push([i + 1, r.sn, r.powerText, r.exp, flagsOf(r).join(', ') || 'OK', r.lot, r.gtin, r.mfg, new Date(r.t).toLocaleString('en-IN'), fullOf(r)]));
     const s2 = X.utils.aoa_to_sheet(a2); s2['!cols'] = [6, 14, 9, 10, 18, 16, 17, 9, 22, 75].map((w) => ({ wch: w }));
     X.utils.book_append_sheet(wb, s2, 'Details');
 
     const by = {};
-    state.rows.forEach((r) => {
+    a.rows.forEach((r) => {
       const k = r.powerText || (r.kind === 'other' ? '(other code)' : '(no power)');
       by[k] = by[k] || { q: 0, e: 0, s: 0, p: r.power == null ? 999 : r.power };
       by[k].q++; const st = P.expiryStatus(r.exp); if (st === 'expired') by[k].e++; if (st === 'short') by[k].s++;
     });
-    const a3 = [['Customer', state.customer || ''], ['Audit date', new Date().toLocaleDateString('en-IN')], ['Total boxes', state.rows.length], [], ['Power', 'Qty', 'Expired', 'Expiry ≤6 months']];
+    const a3 = [['Customer', a.customer || ''], ['Audit date', new Date(a.started || Date.now()).toLocaleDateString('en-IN')], ['Total boxes', a.rows.length], [], ['Power', 'Qty', 'Expired', 'Expiry ≤6 months']];
     Object.keys(by).sort((a, b) => by[a].p - by[b].p).forEach((k) => a3.push([k, by[k].q, by[k].e, by[k].s]));
     const s3 = X.utils.aoa_to_sheet(a3); s3['!cols'] = [{ wch: 14 }, { wch: 10 }, { wch: 9 }, { wch: 16 }];
     X.utils.book_append_sheet(wb, s3, 'Power Summary');
     return X.write(wb, { bookType: 'xlsx', type: 'array' });
   }
   const XMIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-  $('exportBtn').onclick = () => {
-    if (!state.rows.length) { alert('Nothing scanned yet.'); return; }
-    const blob = new Blob([buildXlsx()], { type: XMIME });
-    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = fileName();
+  function downloadAudit(au) {
+    au = au || state;
+    if (!au.rows.length) { alert('Nothing scanned yet.'); return; }
+    const blob = new Blob([buildXlsx(au)], { type: XMIME });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = fileName(au);
     document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  };
-  $('shareBtn').onclick = async () => {
-    if (!state.rows.length) { alert('Nothing scanned yet.'); return; }
-    const file = new File([buildXlsx()], fileName(), { type: XMIME });
+  }
+  async function shareAudit(au) {
+    au = au || state;
+    if (!au.rows.length) { alert('Nothing scanned yet.'); return; }
+    const file = new File([buildXlsx(au)], fileName(au), { type: XMIME });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      try { await navigator.share({ files: [file], title: fileName(), text: 'IOL stock audit — ' + (state.customer || '') + ' — ' + state.rows.length + ' boxes' }); } catch (e) {}
-    } else { $('exportBtn').click(); }
-  };
+      try { await navigator.share({ files: [file], title: fileName(au), text: 'IOL stock audit — ' + (au.customer || '') + ' — ' + au.rows.length + ' boxes' }); } catch (e) {}
+    } else downloadAudit(au);
+  }
+  $('exportBtn').onclick = () => downloadAudit();
+  $('shareBtn').onclick = () => shareAudit();
 
   // ---------- misc buttons ----------
   $('undoBtn').onclick = () => {
     const r = state.rows[state.rows.length - 1]; if (!r) return;
     if (confirm('Remove last scan #' + state.rows.length + ' (' + (r.sn || r.raw) + ')?')) { state.rows.pop(); save(); render(); toastStatus('', 'REMOVED', r.sn || r.raw, ''); }
   };
-  $('newBtn').onclick = () => {
-    if (state.rows.length && !confirm('Start a new audit? Export first if needed. The current list (' + state.rows.length + ' boxes) is kept in backup on this phone.')) return;
-    if (state.rows.length) {
-      let h = []; try { h = JSON.parse(localStorage.getItem(HIST) || '[]'); } catch (e) {}
-      h.unshift(state); h = h.slice(0, 10);
-      try { localStorage.setItem(HIST, JSON.stringify(h)); } catch (e) {}
-    }
-    state = { customer: '', started: Date.now(), rows: [] }; $('customer').value = ''; save(); render();
-    toastStatus('', 'NEW AUDIT', '—', 'Enter the customer name and start scanning');
+  async function openAudit(a, msg) {
+    await flushLib();
+    state = a; filter = 'all'; $('search').value = '';
+    $('customer').value = state.customer || '';
+    save(); render(); closeLib();
+    toastStatus('', msg || 'OPENED', state.customer || 'Untitled audit', state.rows.length + ' boxes · scan to add more boxes to this audit');
+    setTimeout(nextPowerAsk, 300);
+  }
+  async function newAudit() {
+    if (!state.rows.length && !state.customer) { closeLib(); $('customer').focus(); return; }
+    await openAudit(blankAudit(), 'NEW AUDIT');
+    toastStatus('', 'NEW AUDIT', '—', 'Enter the customer name and start scanning. Previous audit is saved in ☰ Audits.');
+    $('customer').focus();
+  }
+  $('newBtn').onclick = newAudit;
+
+  // ---------- saved audits library ----------
+  function fmtDate(t) { return new Date(t).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }); }
+  function closeLib() { if ($('libDlg').open) $('libDlg').close(); }
+  async function openLib() {
+    await flushLib();
+    $('libSearch').value = '';
+    $('libDlg').showModal();
+    renderLib();
+    try {
+      const e = await navigator.storage.estimate();
+      $('libInfo').textContent = 'Saved on this phone · works offline · ' + (e.usage / 1048576).toFixed(1) + ' MB used';
+    } catch (err) { $('libInfo').textContent = 'Saved on this phone · works offline'; }
+  }
+  async function renderLib() {
+    const ul = $('libList');
+    let all = [];
+    try { all = hasLib ? await IOLStore.all() : [state]; } catch (e) { all = [state]; }
+    if (!all.some((a) => a.id === state.id)) all.push(state);
+    const q = $('libSearch').value.trim().toLowerCase();
+    all = all.filter((a) => a.rows.length || a.customer || a.id === state.id)
+      .filter((a) => !q || (a.customer || 'untitled').toLowerCase().includes(q) || a.rows.some((r) => (r.sn || '').includes(q)))
+      .sort((a, b) => (b.updated || b.started) - (a.updated || a.started));
+    ul.innerHTML = all.length ? '' : '<li class="empty" style="display:block">No saved audits</li>';
+    all.forEach((a) => {
+      const cur = a.id === state.id;
+      const nExp = a.rows.filter((r) => P.expiryStatus(r.exp) === 'expired').length;
+      const li = document.createElement('li'); li.className = 'aud' + (cur ? ' cur' : '');
+      li.innerHTML = '<div class="ainfo"><div class="aname"></div><div class="meta"></div></div>' +
+        '<div class="abtns"><button class="btn sm" data-a="open"></button><button class="btn sm" data-a="xl">⬇ Excel</button><button class="btn sm" data-a="share">↗</button><button class="btn sm danger" data-a="del">🗑</button></div>';
+      li.querySelector('.aname').textContent = (a.customer || 'Untitled audit') + (cur ? '  · open now' : '');
+      li.querySelector('.meta').textContent = a.rows.length + (a.rows.length === 1 ? ' box' : ' boxes') + (nExp ? ' · ' + nExp + ' expired' : '') + ' · ' + fmtDate(a.started) + (a.updated && a.updated - a.started > 60000 ? ' · edited ' + fmtDate(a.updated) : '');
+      li.querySelector('[data-a=open]').textContent = cur ? 'Continue' : 'Open';
+      li.querySelector('[data-a=open]').onclick = () => cur ? closeLib() : openAudit(a);
+      li.querySelector('.ainfo').onclick = () => cur ? closeLib() : openAudit(a);
+      li.querySelector('[data-a=xl]').onclick = () => downloadAudit(a);
+      li.querySelector('[data-a=share]').onclick = () => shareAudit(a);
+      li.querySelector('[data-a=del]').onclick = async () => {
+        if (!confirm('Delete "' + (a.customer || 'Untitled audit') + '" (' + a.rows.length + ' boxes) from this phone? This cannot be undone. Export it first if you need it.')) return;
+        try { if (hasLib) await IOLStore.del(a.id); } catch (e) {}
+        if (cur) { state = blankAudit(); $('customer').value = ''; save(); await flushLib(); render(); }
+        renderLib();
+      };
+      ul.appendChild(li);
+    });
+  }
+  $('libBtn').onclick = openLib;
+  $('auditName').onclick = openLib;
+  $('libClose').onclick = closeLib;
+  $('libNew').onclick = newAudit;
+  $('libSearch').addEventListener('input', renderLib);
+
+  // ---------- import an exported Excel back as an audit ----------
+  $('libImport').onclick = () => $('importFile').click();
+  $('importFile').addEventListener('change', async () => {
+    const f = $('importFile').files[0]; $('importFile').value = '';
+    if (!f) return;
+    try {
+      const wb = XLSX.read(await f.arrayBuffer(), { type: 'array' });
+      const name = wb.SheetNames.find((n) => /details/i.test(n)) || wb.SheetNames.find((n) => /audit/i.test(n)) || wb.SheetNames[0];
+      const aoa = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: false, defval: '' });
+      const head = (aoa[0] || []).map((h) => String(h).toLowerCase());
+      const col = (re) => head.findIndex((h) => re.test(h));
+      const cFull = col(/scanned content/), cSn = col(/serial/), cPow = col(/^power/), cExp = col(/^expiry/);
+      const a = blankAudit();
+      let cust = f.name.replace(/\.(xlsx|xls|csv)$/i, '').replace(/^IOL_Audit_/, '').replace(/_\d{4}-\d{2}-\d{2}$/, '').replace(/_/g, ' ');
+      const ps = wb.Sheets['Power Summary'];
+      if (ps && ps.B1 && ps.B1.v) cust = String(ps.B1.v);
+      a.customer = cust + ' (imported)';
+      const seen = new Set();
+      aoa.slice(1).forEach((row) => {
+        const full = cFull >= 0 ? String(row[cFull] || '').trim() : '';
+        let r = full ? P.parse(full) : null;
+        if (!r || r.kind === 'unknown') {
+          const sn = cSn >= 0 ? String(row[cSn] || '').trim() : '';
+          if (!sn && !full) return;
+          r = { kind: full ? 'other' : 'serial', raw: full || sn, serial: sn, power: null, powerText: '', expiry: '', lot: '', gtin: '', mfg: '' };
+        }
+        if (cSn >= 0 && row[cSn]) r.serial = String(row[cSn]).trim();
+        if (cPow >= 0 && row[cPow]) { const pm = String(row[cPow]).match(/[+-]?\d{1,2}(?:\.\d{1,2})?/); if (pm) { r.power = parseFloat(pm[0]); r.powerText = P.fmtPower(r.power); } }
+        if (cExp >= 0 && row[cExp]) r.expiry = String(row[cExp]).trim();
+        const key = r.serial || r.raw; if (seen.has(key)) return; seen.add(key);
+        a.rows.push({ full: P.fullContent(r.raw), sn: r.serial, power: r.power, powerText: r.powerText, exp: r.expiry, lot: r.lot, gtin: r.gtin, mfg: r.mfg, raw: r.raw, kind: r.kind === 'unknown' ? 'other' : r.kind, t: Date.now() });
+      });
+      if (!a.rows.length) { alert('No IOL rows found in ' + f.name); return; }
+      a.rows.forEach((r) => { if (r.gtin && r.power != null && gmap[r.gtin] == null) gmap[r.gtin] = r.power; });
+      saveGmap();
+      await openAudit(a, 'IMPORTED');
+    } catch (e) { alert('Could not read this file: ' + (e.message || e)); }
+  });
+
+  // ---------- in-app power summary ----------
+  $('sumBtn').onclick = () => {
+    const by = {};
+    state.rows.forEach((r) => {
+      const k = r.powerText || (r.kind === 'other' ? 'Other code' : 'No power');
+      by[k] = by[k] || { q: 0, e: 0, s: 0, p: r.power == null ? 999 : r.power };
+      by[k].q++; const st = P.expiryStatus(r.exp); if (st === 'expired') by[k].e++; if (st === 'short') by[k].s++;
+    });
+    const keys = Object.keys(by).sort((a, b) => by[a].p - by[b].p);
+    $('sumTitle').textContent = (state.customer || 'Untitled audit') + ' · ' + state.rows.length + ' boxes';
+    $('sumBody').innerHTML = keys.length ? keys.map((k) => '<tr data-k="' + esc(k) + '"><td>' + esc(k) + '</td><td>' + by[k].q + '</td><td class="' + (by[k].e ? 'bad' : '') + '">' + by[k].e + '</td><td class="' + (by[k].s ? 'warn' : '') + '">' + by[k].s + '</td></tr>').join('') : '<tr><td colspan="4">No boxes yet</td></tr>';
+    $('sumBody').querySelectorAll('tr[data-k]').forEach((tr) => { tr.onclick = () => { $('sumDlg').close(); filter = 'all'; $('search').value = tr.dataset.k.startsWith('+') || tr.dataset.k.startsWith('-') ? tr.dataset.k.replace('D', '') : ''; render(); $('list').scrollIntoView({ behavior: 'smooth' }); }; });
+    $('sumDlg').showModal();
   };
+  $('search').addEventListener('input', render);
   $('soundBtn').onclick = () => { prefs.sound = !prefs.sound; savePrefs(); $('soundBtn').textContent = prefs.sound ? '🔊 Sound on' : '🔈 Sound off'; if (prefs.sound) tone(2700, 80); };
   $('soundBtn').textContent = prefs.sound ? '🔊 Sound on' : '🔈 Sound off';
   $('customer').value = state.customer || '';
@@ -398,11 +540,23 @@
 
   Object.keys(gmap).forEach(applyGmap);
   render();
+  if (hasLib) {
+    (async () => {
+      try {
+        let h = []; try { h = JSON.parse(localStorage.getItem(HIST) || '[]'); } catch (e) {}
+        for (const a of h) { if (!a.id) a.id = newId(); if (!a.updated) a.updated = a.started; await IOLStore.put(a); }
+        localStorage.removeItem(HIST);
+        await IOLStore.put(state);
+        if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+      } catch (e) {}
+    })();
+  }
+  document.addEventListener('visibilitychange', () => { if (document.hidden) flushLib(); });
   setTimeout(nextPowerAsk, 300);
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     const hadCtrl = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => reg.update()).catch(() => {});
     navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadCtrl && !running) location.reload(); });
   }
-  window.__iol = { gmap: () => gmap, handleRaw, state: () => state, buildXlsx }; // for testing
+  window.__iol = { openLib, renderLib, flushLib, gmap: () => gmap, handleRaw, state: () => state, buildXlsx }; // for testing
 })();
