@@ -68,10 +68,8 @@
   function flagsOf(r) {
     const f = [], st = P.expiryStatus(r.exp);
     if (st === 'expired') f.push('EXPIRED'); else if (st === 'short') f.push('SHORT EXPIRY');
-    if (r.kind === 'other') f.push('OTHER CODE');
-    else if (!r.sn) f.push('NO SERIAL');
+    if (r.kind === 'udi' && !r.sn) f.push('NO SERIAL');
     else if (r.kind === 'udi' && !r.powerText) f.push('NO POWER');
-    else if (incomplete(r)) f.push('INCOMPLETE');
     return f;
   }
 
@@ -125,7 +123,7 @@
       }
       if (now - ex.t < 6000 && source !== 'manual') return;          // second code of the same box
       fb('dup');
-      toastStatus('dup', 'DUPLICATE — ALREADY SCANNED AS #' + (idx + 1), content(ex) || ex.raw, 'Not added again. Keep this box aside.');
+      toastStatus('dup', 'DUPLICATE — ALREADY SCANNED AS #' + (idx + 1), fullOf(ex), 'Not added again. Keep this box aside.');
       return;
     }
     if (r.gtin && gmap[r.gtin] != null) { r.power = gmap[r.gtin]; r.powerText = P.fmtPower(r.power); }
@@ -169,11 +167,9 @@
     const f = flagsOf(row);
     const cls = f.length ? 'warn' : 'ok';
     fb(cls);
-    let note = fullOf(row);
-    if (f.includes('INCOMPLETE')) note = 'Only serial read — scan the big UDI code on this box to add power & expiry';
+    let note = [row.powerText, row.exp ? 'Exp ' + row.exp : ''].filter(Boolean).join(' · ');
     if (f.includes('NO POWER')) note = 'Power is not in this code — tap ✎ and type it once for this lens type';
-    if (f.includes('OTHER CODE')) note = 'Not a UDI code — full content saved as scanned';
-    toastStatus(cls, '#' + (idx + 1) + ' ' + verb + (f.length ? ' · ' + f.join(' · ') : ' ✓'), content(row) || row.raw, note);
+    toastStatus(cls, '#' + (idx + 1) + ' ' + verb + (f.length ? ' · ' + f.join(' · ') : ' ✓'), fullOf(row), note);
   }
 
   // ---------- render ----------
@@ -186,7 +182,7 @@
     const frag = document.createDocumentFragment();
     let nExp = 0, nShort = 0, nInc = 0, shown = 0;
     const q = ($('search').value || '').trim().toLowerCase().replace(/^\+/, '');
-    const isInc = (f) => f.includes('INCOMPLETE') || f.includes('NO SERIAL') || f.includes('OTHER CODE') || f.includes('NO POWER');
+    const isInc = (f) => f.includes('NO SERIAL') || f.includes('NO POWER');
     for (let i = rows.length - 1; i >= 0; i--) {
       const r = rows[i], f = flagsOf(r);
       if (f.includes('EXPIRED')) nExp++; if (f.includes('SHORT EXPIRY')) nShort++; if (isInc(f)) nInc++;
@@ -198,8 +194,8 @@
       const li = document.createElement('li');
       const tags = f.map((x) => '<span class="tag ' + (x === 'EXPIRED' ? 't-exp' : x === 'SHORT EXPIRY' ? 't-short' : 't-inc') + '">' + x + '</span>').join('');
       li.innerHTML = '<div class="n">' + (i + 1) + '</div><div><div class="sn"></div><div class="meta"></div></div><button class="edit" aria-label="Edit">✎</button>';
-      li.querySelector('.sn').textContent = r.sn || fullOf(r).slice(0, 40);
-      li.querySelector('.meta').innerHTML = (r.kind === 'other' ? '' : esc([r.powerText || '?', r.exp ? 'Exp ' + r.exp : 'Exp ?'].join(' · '))) + tags;
+      li.querySelector('.sn').textContent = fullOf(r);
+      li.querySelector('.meta').innerHTML = esc([r.powerText, r.exp ? 'Exp ' + r.exp : ''].filter(Boolean).join(' · ')) + tags;
       li.querySelector('.edit').onclick = () => openEdit(i);
       frag.appendChild(li);
     }
@@ -209,7 +205,7 @@
     const chips = [chip('all', '', 'All ' + rows.length)];
     if (nExp || filter === 'exp') chips.push(chip('exp', 'bad', 'Expired ' + nExp));
     if (nShort || filter === 'short') chips.push(chip('short', 'warn', '≤6 months ' + nShort));
-    if (nInc || filter === 'inc') chips.push(chip('inc', '', 'Incomplete ' + nInc));
+    if (nInc || filter === 'inc') chips.push(chip('inc', '', 'No power ' + nInc));
     $('stats').innerHTML = chips.join('');
     $('stats').querySelectorAll('button').forEach((b) => { b.onclick = () => { filter = b.dataset.f; render(); }; });
   }

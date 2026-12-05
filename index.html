@@ -79,7 +79,7 @@
   #last.ok{border-color:var(--ok)} #last.dup{border-color:var(--bad);background:#2a1414} #last.warn{border-color:var(--warn);background:#2a2110}
   #last .status{font-weight:700;font-size:13px;letter-spacing:.04em}
   #last.ok .status{color:var(--ok)} #last.dup .status{color:var(--bad)} #last.warn .status{color:var(--warn)}
-  #last .big{font-size:22px;font-weight:700;margin-top:4px;font-variant-numeric:tabular-nums}
+  #last .big{font-size:16px;word-break:break-all;font-weight:700;margin-top:4px;font-variant-numeric:tabular-nums}
   #last .sub{color:var(--muted);font-size:13px;margin-top:2px;word-break:break-all}
 
   .bar{display:flex;gap:8px;padding:0 12px;flex-wrap:wrap}
@@ -97,7 +97,7 @@
   #list{list-style:none;margin:0;padding:0 12px 90px}
   #list li{display:grid;grid-template-columns:44px 1fr auto;gap:10px;align-items:center;padding:10px 4px;border-bottom:1px solid var(--line)}
   #list .n{font-weight:700;color:var(--muted);text-align:right;font-variant-numeric:tabular-nums}
-  #list .sn{font-weight:600;font-variant-numeric:tabular-nums}
+  #list .sn{font-weight:600;font-size:14px;word-break:break-all;font-variant-numeric:tabular-nums}
   #list .meta{font-size:13px;color:var(--muted)}
   #list .tag{font-size:11px;font-weight:700;padding:3px 7px;border-radius:8px;margin-left:4px;white-space:nowrap}
   .t-exp{background:#4a1515;color:#ff9c9c} .t-short{background:#4a3510;color:#ffd27a} .t-inc{background:#203a52;color:#9fd0ff}
@@ -215,9 +215,9 @@
   </form>
 </dialog>
 
-<script src="parser.js?v=6"></script>
-<script src="store.js?v=6"></script>
-<script src="xlsx.mini.min.js?v=6"></script>
-<script src="app.js?v=6"></script>
+<script src="parser.js?v=7"></script>
+<script src="store.js?v=7"></script>
+<script src="xlsx.mini.min.js?v=7"></script>
+<script src="app.js?v=7"></script>
 </body>
 </html>
