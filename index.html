@@ -62,12 +62,13 @@
   .c4{right:-2px;bottom:-2px;border-left:0;border-top:0;border-radius:0 0 12px 0}
   #laser{position:absolute;left:6%;right:6%;top:50%;height:2px;background:#ff3b3b;box-shadow:0 0 10px #ff3b3b;animation:sweep 1.6s ease-in-out infinite alternate}
   @keyframes sweep{from{top:18%}to{top:82%}}
+  #frame.wide{left:4%;right:4%;top:6%;bottom:6%}
   #frame.hit-ok{box-shadow:0 0 0 999px rgba(20,160,90,.55)}
   #frame.hit-dup{box-shadow:0 0 0 999px rgba(200,30,30,.6)}
   #frame.hit-warn{box-shadow:0 0 0 999px rgba(220,140,0,.6)}
   #camMsg{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center;padding:20px;background:#000}
   #camMsg p{margin:0;color:#cfd8d3;max-width:320px}
-  .camtools{position:absolute;right:8px;top:8px;display:flex;flex-direction:column;gap:8px}
+  .camtools{z-index:3;position:absolute;right:8px;top:8px;display:flex;flex-direction:column;gap:8px}
   .camtools button{width:44px;height:44px;border-radius:50%;border:0;background:rgba(0,0,0,.55);color:#fff;font-size:20px}
   .camtools button.on{background:#ffd54a;color:#000}
   #zoomWrap{position:absolute;left:12px;right:64px;bottom:8px;display:none;align-items:center;gap:8px;color:#fff;font-size:12px}
@@ -128,6 +129,7 @@
   <div class="camtools">
     <button id="torchBtn" title="Torch" hidden>🔦</button>
     <button id="pauseBtn" title="Pause">⏸</button>
+    <button id="multiBtn" title="Multi-box mode" style="font-size:15px;font-weight:800">×N</button>
   </div>
   <div id="zoomWrap">Zoom <input type="range" id="zoom" step="0.1"></div>
   <div id="camMsg">
@@ -213,9 +215,9 @@
   </form>
 </dialog>
 
-<script src="parser.js?v=4"></script>
-<script src="store.js?v=4"></script>
-<script src="xlsx.mini.min.js?v=4"></script>
-<script src="app.js?v=4"></script>
+<script src="parser.js?v=5"></script>
+<script src="store.js?v=5"></script>
+<script src="xlsx.mini.min.js?v=5"></script>
+<script src="app.js?v=5"></script>
 </body>
 </html>

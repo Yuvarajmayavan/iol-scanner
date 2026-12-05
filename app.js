@@ -47,7 +47,8 @@
   }
   const vib = (p) => { try { navigator.vibrate && navigator.vibrate(p); } catch (e) {} };
   function fb(kind) {
-    const f = $('frame'); f.className = 'hit-' + kind; clearTimeout(fb._t); fb._t = setTimeout(() => { f.className = ''; }, 450);
+    const f = $('frame'); f.classList.remove('hit-ok', 'hit-dup', 'hit-warn'); f.classList.add('hit-' + kind);
+    clearTimeout(fb._t); fb._t = setTimeout(() => { f.classList.remove('hit-ok', 'hit-dup', 'hit-warn'); }, 450);
     if (kind === 'ok') { tone(2700, 90); vib(60); }
     else if (kind === 'warn') { tone(2700, 80); tone(1400, 160, 0.14); vib([60, 60, 120]); }
     else { tone(420, 180); tone(420, 180, 0.26); vib([200, 80, 200]); }
@@ -74,15 +75,26 @@
     return f;
   }
 
-  let lastRaw = '', lastRawAt = 0, lastUnknownAt = 0;
+  let lastUnknownAt = 0;
+  const seen = new Map();   // code -> last time the camera saw it (a code still in view is not re-added)
+  const addTimes = [];      // for the scans/min counter
   const pendingSerial = new Map();
 
   function handleRaw(raw, source) {
     raw = String(raw || '');
     if (!raw.trim()) return;
     const now = Date.now();
-    if (raw === lastRaw && now - lastRawAt < 2500) { lastRawAt = now; return; } // same code still in view
+    if (source === 'camera') {
+      const ls = seen.get(raw); seen.set(raw, now);
+      if (seen.size > 400) for (const [k, t] of seen) if (now - t > 5000) seen.delete(k);
+      if (ls && now - ls < 2500) return;                              // same code still in view
+    }
     const r = P.parse(raw);
+    if (r.kind === 'bad') {                                           // failed check digit / date: a misread
+      if (source === 'camera') { seen.delete(raw); return; }          // ignore, next frame will read it right
+      fb('dup'); toastStatus('dup', 'INVALID CODE — CHECK DIGIT FAILED', raw.slice(0, 60), 'Not added. Rescan or type the serial.');
+      return;
+    }
 
     if (r.kind === 'unknown') {
       if (source === 'camera' && now - lastUnknownAt < 1500) return;
@@ -93,7 +105,7 @@
     // camera saw only the small "Serial Number" code: wait briefly in case the UDI code is read too
     if (r.kind === 'serial' && source === 'camera') {
       if (pendingSerial.has(r.serial)) return;
-      pendingSerial.set(r.serial, setTimeout(() => { pendingSerial.delete(r.serial); commit(r, raw, 'camera-late'); }, 1000));
+      pendingSerial.set(r.serial, setTimeout(() => { pendingSerial.delete(r.serial); commit(r, raw, 'camera-late'); }, 600));
       return;
     }
     if (r.kind === 'udi' && pendingSerial.has(r.serial)) { clearTimeout(pendingSerial.get(r.serial)); pendingSerial.delete(r.serial); }
@@ -102,7 +114,6 @@
 
   function commit(r, raw, source) {
     const now = Date.now();
-    lastRaw = raw; lastRawAt = now;
     const key = r.serial || r.raw;
     const idx = state.rows.findIndex((x) => (x.sn || x.raw) === key);
     if (idx >= 0) {
@@ -120,8 +131,10 @@
     if (r.gtin && gmap[r.gtin] != null) { r.power = gmap[r.gtin]; r.powerText = P.fmtPower(r.power); }
     const row = { full: P.fullContent(r.raw), sn: r.serial, power: r.power, powerText: r.powerText, exp: r.expiry, lot: r.lot, gtin: r.gtin, mfg: r.mfg, raw: r.raw, kind: r.kind, t: now };
     state.rows.push(row);
+    addTimes.push(now); if (addTimes.length > 20) addTimes.shift();
     save(); render();
     announce(row, state.rows.length - 1, 'ADDED');
+    showRate();
     nextPowerAsk();
   }
 
@@ -228,6 +241,14 @@
     }
   });
 
+  function showRate() {
+    const recent = addTimes.filter((t) => Date.now() - t < 60000);
+    const base = detector && detector._native ? 'Fast mode' : 'Compatible mode';
+    if (recent.length < 3) { $('engine').textContent = base + (prefs.multi ? ' · multi-box' : ''); return; }
+    const per = Math.round((recent.length - 1) / ((recent[recent.length - 1] - recent[0]) / 60000));
+    $('engine').textContent = base + (prefs.multi ? ' · multi-box' : '') + ' · ' + per + '/min';
+  }
+
   // ---------- camera ----------
   let stream = null, track = null, detector = null, running = false, paused = false, holdUntil = 0, wakeLock = null;
   const canvas = document.createElement('canvas');
@@ -239,9 +260,10 @@
       try {
         const sup = await window.BarcodeDetector.getSupportedFormats();
         if (sup.includes('data_matrix')) {
-          const want = ['data_matrix', 'qr_code', 'code_128', 'ean_13'].filter((f) => sup.includes(f));
+          const want = ['data_matrix', 'qr_code'].filter((f) => sup.includes(f));
+          const d = new window.BarcodeDetector({ formats: want }); d._native = true;
           $('engine').textContent = 'Fast mode';
-          return new window.BarcodeDetector({ formats: want });
+          return d;
         }
       } catch (e) {}
     }
@@ -249,7 +271,7 @@
     const api = window.BarcodeDetectionAPI;
     api.setZXingModuleOverrides({ locateFile: (p, pre) => p.endsWith('.wasm') ? new URL('zxing_reader.wasm', location.href).href : pre + p });
     $('engine').textContent = 'Compatible mode';
-    return new api.BarcodeDetector({ formats: ['data_matrix', 'qr_code', 'code_128'] });
+    return new api.BarcodeDetector({ formats: ['data_matrix', 'qr_code'] });
   }
 
   async function startCamera() {
@@ -257,7 +279,7 @@
     $('camMsg').innerHTML = '<p>Starting camera…</p>';
     try {
       if (!detector) detector = await makeDetector();
-      stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } } });
     } catch (e) {
       $('camMsg').innerHTML = '<p>Camera not available: ' + esc(e.message || e.name) + '.<br>Allow camera for this site in Chrome (🔒 icon → Permissions), then tap Start. You can still type serials below.</p><button class="btn primary" id="startBtn2">▶ Try again</button>';
       $('startBtn2').onclick = startCamera;
@@ -281,7 +303,8 @@
     $('camMsg').style.display = 'none';
     running = true; paused = false; $('pauseBtn').textContent = '⏸';
     try { wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
-    loop();
+    showRate();
+    if (!looping) { looping = true; loop(); }
   }
 
   function stopCamera() {
@@ -303,20 +326,31 @@
     return { x, y, w, h };
   }
 
+  // Scan every new camera frame, back to back (no fixed delay)
+  let looping = false, bitmapOk = true;
+  async function grab(c) {
+    const x = Math.round(c.x), y = Math.round(c.y), w = Math.round(c.w), h = Math.round(c.h);
+    if (detector._native && bitmapOk && window.createImageBitmap) {
+      try { return { src: await createImageBitmap(video, x, y, w, h), w, h }; } catch (e) { bitmapOk = false; }
+    }
+    const k = detector._native ? 1 : Math.min(1, 1280 / w);          // compatible mode: smaller image = faster
+    const cw = Math.round(w * k), ch = Math.round(h * k);
+    if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
+    cctx.drawImage(video, x, y, w, h, 0, 0, cw, ch);
+    return { src: canvas, w: cw, h: ch };
+  }
   async function loop() {
-    if (!running) return;
-    const t0 = performance.now();
+    if (!running) { looping = false; return; }
     if (!paused && !document.querySelector('dialog[open]') && Date.now() > holdUntil && video.readyState >= 2 && video.videoWidth) {
       try {
-        const c = cropRect();
-        if (canvas.width !== Math.round(c.w) || canvas.height !== Math.round(c.h)) { canvas.width = Math.round(c.w); canvas.height = Math.round(c.h); }
-        cctx.drawImage(video, c.x, c.y, c.w, c.h, 0, 0, canvas.width, canvas.height);
-        const codes = await detector.detect(canvas);
-        if (codes && codes.length) pick(codes, canvas.width, canvas.height);
+        const g = await grab(cropRect());
+        const codes = await detector.detect(g.src);
+        if (g.src.close) g.src.close();
+        if (codes && codes.length) pick(codes, g.w, g.h);
       } catch (e) { /* keep scanning */ }
     }
-    const spent = performance.now() - t0;
-    setTimeout(loop, Math.max(30, 90 - spent));
+    if (video.requestVideoFrameCallback && !document.hidden) video.requestVideoFrameCallback(() => loop());
+    else setTimeout(loop, 16);
   }
 
   function pick(codes, w, h) {
@@ -327,12 +361,35 @@
       return { raw: c.rawValue, p: P.parse(c.rawValue), d };
     });
     const udi = items.filter((i) => i.p.kind === 'udi').sort((a, b) => a.d - b.d);
-    const chosen = udi[0] || items.filter((i) => i.p.kind !== 'unknown').sort((a, b) => a.d - b.d)[0] || items[0];
     const before = state.rows.length;
-    handleRaw(chosen.raw, 'camera');
-    if (state.rows.length !== before) holdUntil = Date.now() + 500; // trigger-release pause after each box
+    if (prefs.multi && udi.length) {
+      const done = new Set();
+      udi.forEach((i) => { if (!done.has(i.raw)) { done.add(i.raw); handleRaw(i.raw, 'camera'); } });
+    } else {
+      const ok = items.filter((i) => i.p.kind !== 'bad');
+      const chosen = udi[0] || ok.filter((i) => i.p.kind !== 'unknown').sort((a, b) => a.d - b.d)[0] || ok[0];
+      if (chosen) handleRaw(chosen.raw, 'camera');
+    }
+    const added = state.rows.length - before;
+    if (added) holdUntil = Date.now() + (prefs.multi ? 0 : 250);    // short trigger-release after each box
+    if (added > 1) {
+      const fresh = state.rows.slice(before), warn = fresh.filter((r) => flagsOf(r).length);
+      toastStatus(warn.length ? 'warn' : 'ok', '+' + added + ' BOXES ADDED (#' + (before + 1) + '–' + state.rows.length + ')' + (warn.length ? ' · ' + warn.length + ' NEED ATTENTION' : ' ✓'),
+        fresh.map((r) => r.sn).join(', '), warn.length ? warn.map((r) => r.sn + ': ' + flagsOf(r).join(', ')).join(' · ') : 'All read correctly');
+    }
   }
 
+  function applyMulti() {
+    $('multiBtn').classList.toggle('on', !!prefs.multi);
+    $('frame').classList.toggle('wide', !!prefs.multi);
+    showRate();
+  }
+  $('multiBtn').onclick = () => {
+    prefs.multi = !prefs.multi; savePrefs(); applyMulti();
+    toastStatus('', prefs.multi ? 'MULTI-BOX MODE ON' : 'SINGLE-BOX MODE', prefs.multi ? 'Every front-label code in the big frame is added' : 'Only the code nearest the centre is added',
+      prefs.multi ? 'Line up 2–4 boxes, labels facing you — each new box beeps' : 'Aim one label at a time');
+  };
+  applyMulti();
   $('startBtn').onclick = startCamera;
   $('pauseBtn').onclick = () => {
     if (!running) { startCamera(); return; }
@@ -558,5 +615,5 @@
     navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => reg.update()).catch(() => {});
     navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadCtrl && !running) location.reload(); });
   }
-  window.__iol = { openLib, renderLib, flushLib, gmap: () => gmap, handleRaw, state: () => state, buildXlsx }; // for testing
+  window.__iol = { cropRect, detect: (x) => detector.detect(x), openLib, renderLib, flushLib, gmap: () => gmap, handleRaw, state: () => state, buildXlsx }; // for testing
 })();

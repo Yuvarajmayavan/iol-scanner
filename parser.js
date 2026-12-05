@@ -120,12 +120,22 @@
     return String(raw || '').replace(/\x1d/g, ' ').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '').trim();
   }
 
+  // GS1 mod-10 check digit — a misread digit fails this
+  function gtinOk(g) {
+    if (!/^\d{14}$/.test(g || '')) return false;
+    let sum = 0;
+    for (let i = 0; i < 13; i++) sum += (+g[i]) * (i % 2 === 0 ? 3 : 1);
+    return (10 - (sum % 10)) % 10 === +g[13];
+  }
+  const dateOk = (v) => !v || (/^\d{6}$/.test(v) && +v.substr(2, 2) >= 1 && +v.substr(2, 2) <= 12);
+
   /* Main entry. Returns:
      {kind:'udi'|'serial'|'text'|'unknown', serial, power(number|null), powerText, expiry, lot, gtin, mfg, raw} */
   function parse(raw) {
     const base = { raw: String(raw || ''), serial: '', power: null, powerText: '', expiry: '', lot: '', gtin: '', mfg: '' };
     const g = parseGS1(raw);
     if (g) {
+      if ((g['01'] && !gtinOk(g['01'])) || !dateOk(g['17']) || !dateOk(g['11'])) return Object.assign(base, { kind: 'bad' });
       const r = Object.assign(base, {
         kind: 'udi', serial: g['21'] || '', lot: g['10'] || '', gtin: g['01'] || '',
         expiry: yymmddToExpiry(g['17']), mfg: yymmddToExpiry(g['11'])
@@ -160,7 +170,7 @@
     return 'ok';
   }
 
-  const api = { parse, fullContent, parseGS1, powerFromLot, fmtPower, yymmddToExpiry, expiryStatus, GS };
+  const api = { gtinOk, parse, fullContent, parseGS1, powerFromLot, fmtPower, yymmddToExpiry, expiryStatus, GS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.IOLParser = api;
 })(typeof window !== 'undefined' ? window : globalThis);
