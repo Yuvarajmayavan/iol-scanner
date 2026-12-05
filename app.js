@@ -243,7 +243,7 @@
 
   function showRate() {
     const recent = addTimes.filter((t) => Date.now() - t < 60000);
-    const base = detector && detector._native ? 'Fast mode' : 'Compatible mode';
+    const base = (detector && detector._native ? 'Fast mode' : 'Compatible mode') + (detMs ? ' · ' + Math.round(detMs) + ' ms' : '');
     if (recent.length < 3) { $('engine').textContent = base + (prefs.multi ? ' · multi-box' : ''); return; }
     const per = Math.round((recent.length - 1) / ((recent[recent.length - 1] - recent[0]) / 60000));
     $('engine').textContent = base + (prefs.multi ? ' · multi-box' : '') + ' · ' + per + '/min';
@@ -255,18 +255,39 @@
   const cctx = canvas.getContext('2d', { willReadFrequently: true });
   const video = $('video');
 
-  async function makeDetector() {
-    if ('BarcodeDetector' in window) {
+  // Self-test: really decode a sample label code with the phone's built-in reader.
+  // (On Android the reader can report "no DataMatrix" until Google Play finishes a download.)
+  const SELFTEST = 'data:image/png;base64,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';
+  async function nativeDetector() {
+    if (!('BarcodeDetector' in window)) return null;
+    const img = new Image(); img.src = SELFTEST;
+    try { await img.decode(); } catch (e) { return null; }
+    for (const opts of [{ formats: ['data_matrix', 'qr_code'] }, { formats: ['data_matrix'] }, undefined]) {
       try {
-        const sup = await window.BarcodeDetector.getSupportedFormats();
-        if (sup.includes('data_matrix')) {
-          const want = ['data_matrix', 'qr_code'].filter((f) => sup.includes(f));
-          const d = new window.BarcodeDetector({ formats: want }); d._native = true;
-          $('engine').textContent = 'Fast mode';
-          return d;
-        }
+        const d = opts ? new window.BarcodeDetector(opts) : new window.BarcodeDetector();
+        const out = await d.detect(img);
+        if (out.some((c) => /123522291/.test(c.rawValue))) { d._native = true; return d; }
       } catch (e) {}
     }
+    return null;
+  }
+  let nativeRetry = null;
+  function retryNative() {
+    if (nativeRetry || !('BarcodeDetector' in window)) return;
+    let n = 0;
+    nativeRetry = setInterval(async () => {
+      if (++n > 20) { clearInterval(nativeRetry); return; }
+      const d = await nativeDetector();
+      if (d) {
+        clearInterval(nativeRetry); detector = d; showRate();
+        toastStatus('ok', 'SWITCHED TO FAST MODE', '⚡', 'Phone\'s built-in reader is ready');
+      }
+    }, 6000);
+  }
+  async function makeDetector() {
+    const nd = await nativeDetector();
+    if (nd) { $('engine').textContent = 'Fast mode'; return nd; }
+    retryNative();
     await new Promise((res, rej) => { const s = document.createElement('script'); s.src = 'barcode-ponyfill.js'; s.onload = res; s.onerror = rej; document.head.appendChild(s); });
     const api = window.BarcodeDetectionAPI;
     api.setZXingModuleOverrides({ locateFile: (p, pre) => p.endsWith('.wasm') ? new URL('zxing_reader.wasm', location.href).href : pre + p });
@@ -327,7 +348,7 @@
   }
 
   // Scan every new camera frame, back to back (no fixed delay)
-  let looping = false, bitmapOk = true;
+  let looping = false, bitmapOk = true, detMs = 0, detN = 0;
   async function grab(c) {
     const x = Math.round(c.x), y = Math.round(c.y), w = Math.round(c.w), h = Math.round(c.h);
     if (detector._native && bitmapOk && window.createImageBitmap) {
@@ -344,7 +365,10 @@
     if (!paused && !document.querySelector('dialog[open]') && Date.now() > holdUntil && video.readyState >= 2 && video.videoWidth) {
       try {
         const g = await grab(cropRect());
+        const t1 = performance.now();
         const codes = await detector.detect(g.src);
+        detMs = detMs ? detMs * 0.9 + (performance.now() - t1) * 0.1 : performance.now() - t1;
+        if (++detN % 30 === 0) showRate();
         if (g.src.close) g.src.close();
         if (codes && codes.length) pick(codes, g.w, g.h);
       } catch (e) { /* keep scanning */ }
