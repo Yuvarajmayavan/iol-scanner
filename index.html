@@ -20,6 +20,12 @@
   header input{flex:1;min-width:0;background:#0f4a38;border:1px solid #1f6b52;color:#fff;border-radius:10px;padding:9px 10px;font-size:15px}
   header input::placeholder{color:#8fc4ad}
   .hbtn{width:44px;height:44px;flex:none;border:0;border-radius:10px;background:#0f4a38;color:#fff;font-size:22px}
+  .hbtn.sync{width:auto;min-width:44px;padding:0 8px;font-size:15px;font-weight:700}
+  .hbtn.sync.ok{background:#14532d;color:#86efac}.hbtn.sync.wait{background:#713f12;color:#fde68a}.hbtn.sync.err{background:#7f1d1d;color:#fecaca}.hbtn.sync.off{opacity:.55}
+  .syncst{padding:10px;border-radius:10px;background:#0e1512;font-size:14px;margin-top:4px}
+  .syncst.ok{color:var(--ok)}.syncst.wait{color:var(--warn)}.syncst.err{color:var(--bad)}
+  .switch{display:flex;align-items:center;gap:10px;margin-top:12px;font-size:15px}
+  .switch input{width:22px;height:22px}
   .listhead{display:flex;gap:8px;align-items:center;padding:6px 12px 8px}
   .listhead input{flex:1;min-width:0;background:var(--panel);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:10px;font-size:16px}
   #auditName{background:none;border:0;color:var(--accent);font-weight:700;font-size:15px;padding:10px 12px 0;text-align:left;width:100%}
@@ -119,6 +125,7 @@
 <header>
   <button id="libBtn" class="hbtn" aria-label="Saved audits">☰</button>
   <input id="customer" placeholder="Customer / hospital name" autocomplete="off">
+  <button id="syncBtn" class="hbtn sync off" aria-label="Desktop sync">🖥</button>
   <div class="count"><b id="total">0</b><small>scanned</small></div>
 </header>
 
@@ -176,6 +183,26 @@
   <input type="file" id="importFile" accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
 </dialog>
 
+<dialog id="syncDlg">
+  <form method="dialog">
+    <h3>🖥 Desktop sync</h3>
+    <p class="help" style="padding:0">Every scan is sent to a shared Google Sheet in 1–3 seconds. Open the sheet (or the Excel live link) on the desktop. Scans wait on the phone if there is no internet and go when it is back.</p>
+    <div class="syncst" id="syncStatus"></div>
+    <label>Desktop sheet link (Apps Script web app)</label><input id="sUrl" autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec">
+    <label>Key</label><input id="sKey" autocomplete="off">
+    <label>Your name (shown as "Scanned by")</label><input id="sName" autocomplete="off" placeholder="e.g. Yuvaraj">
+    <label class="switch"><input type="checkbox" id="sOn" checked> Send scans to the desktop</label>
+    <div class="row"><button type="button" class="btn primary" id="sSave">Save &amp; test</button></div>
+    <div class="row">
+      <button type="button" class="btn" id="sShare">Share setup with office mates</button>
+      <button type="button" class="btn" id="sResend">Resend this audit</button>
+    </div>
+    <label>Excel live link (Excel → Data → From Web)</label>
+    <div class="row" style="margin-top:4px"><input id="sExcel" readonly style="flex:3"><button type="button" class="btn" id="sCopyXl" style="flex:1">Copy</button></div>
+    <div class="row"><button class="btn" value="close">Close</button></div>
+  </form>
+</dialog>
+
 <dialog id="sumDlg">
   <form method="dialog">
     <h3>Power summary</h3>
@@ -215,9 +242,9 @@
   </form>
 </dialog>
 
-<script src="parser.js?v=7"></script>
-<script src="store.js?v=7"></script>
-<script src="xlsx.mini.min.js?v=7"></script>
-<script src="app.js?v=7"></script>
+<script src="parser.js?v=8"></script>
+<script src="store.js?v=8"></script>
+<script src="xlsx.mini.min.js?v=8"></script>
+<script src="app.js?v=8"></script>
 </body>
 </html>

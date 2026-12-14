@@ -19,6 +19,7 @@
   }
   function load(k, d) { try { return Object.assign(d, JSON.parse(localStorage.getItem(k) || 'null') || {}); } catch (e) { return d; } }
   const newId = () => 'a' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const rid = () => 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
   const blankAudit = () => ({ id: newId(), customer: '', started: Date.now(), updated: Date.now(), rows: [] });
   if (!state.id) state.id = newId();
   const hasLib = !!(window.IOLStore && window.indexedDB);
@@ -32,6 +33,7 @@
     state.updated = Date.now();
     try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { toastStatus('warn', 'STORAGE FULL', 'Export now — phone storage could not save', ''); }
     clearTimeout(libTimer); libTimer = setTimeout(flushLib, 400);
+    if (window.__syncSoon) window.__syncSoon();
   }
   function savePrefs() { try { localStorage.setItem(PREF, JSON.stringify(prefs)); } catch (e) {} }
 
@@ -127,7 +129,7 @@
       return;
     }
     if (r.gtin && gmap[r.gtin] != null) { r.power = gmap[r.gtin]; r.powerText = P.fmtPower(r.power); }
-    const row = { full: P.fullContent(r.raw), sn: r.serial, power: r.power, powerText: r.powerText, exp: r.expiry, lot: r.lot, gtin: r.gtin, mfg: r.mfg, raw: r.raw, kind: r.kind, t: now };
+    const row = { id: rid(), full: P.fullContent(r.raw), sn: r.serial, power: r.power, powerText: r.powerText, exp: r.expiry, lot: r.lot, gtin: r.gtin, mfg: r.mfg, raw: r.raw, kind: r.kind, t: now };
     state.rows.push(row);
     addTimes.push(now); if (addTimes.length > 20) addTimes.shift();
     save(); render();
@@ -484,12 +486,138 @@
   $('exportBtn').onclick = () => downloadAudit();
   $('shareBtn').onclick = () => shareAudit();
 
+  // ---------- desktop sync (Google Sheet) ----------
+  const SQ = 'iolAudit.syncQ';
+  if (!prefs.dev) { prefs.dev = 'd' + Math.random().toString(36).slice(2, 10); savePrefs(); }
+  let syncQ = load(SQ, { ops: [] }).ops, syncBusy = false, syncErr = '', syncLast = 0, syncSoonT = null;
+  const syncOn = () => !!(prefs.syncUrl && prefs.syncKey && prefs.syncOn !== false);
+  const saveQ = () => { try { localStorage.setItem(SQ, JSON.stringify({ ops: syncQ })); } catch (e) {} };
+  const sigOf = (r) => JSON.stringify([fullOf(r), r.sn || '', r.powerText || '', r.exp || '', flagsOf(r).join(', ') || 'OK', r.lot || '', r.gtin || '']);
+  const rowMsg = (r) => ({ full: fullOf(r), sn: r.sn || '', power: r.powerText || '', exp: r.exp || '', status: flagsOf(r).join(', ') || 'OK', lot: r.lot || '', gtin: r.gtin || '', t: r.t });
+  function auditInfo() { return { id: state.id, name: state.customer || 'Untitled audit', started: state.started }; }
+
+  // Compare the open audit with what the desktop already has; queue only the differences
+  function syncDiff() {
+    if (!syncOn()) return;
+    // wait for the customer name (it names the desktop tab), and don't send a half-typed name
+    if (!state.customer || document.activeElement === $('customer')) { syncBadge(); return; }
+    const keys = state.syncKeys || (state.syncKeys = {}), au = auditInfo(), seenIds = {};
+    let n = 0;
+    state.rows.forEach((r) => {
+      if (!r.id) r.id = rid();
+      seenIds[r.id] = 1;
+      const sig = sigOf(r), key = r.sn || fullOf(r), rec = keys[r.id];
+      if (!rec) { syncQ.push({ type: 'add', rid: r.id, audit: au, row: rowMsg(r) }); n++; }
+      else if (rec.sig !== sig) { syncQ.push({ type: 'update', rid: r.id, oldKey: rec.key, audit: au, row: rowMsg(r) }); n++; }
+      else return;
+      keys[r.id] = { key, sig };
+    });
+    Object.keys(keys).forEach((id) => { if (!seenIds[id]) { syncQ.push({ type: 'delete', rid: id, oldKey: keys[id].key, audit: au }); delete keys[id]; n++; } });
+    if (n) {
+      try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
+      saveQ(); syncBadge(); syncFlush();
+    }
+  }
+  window.__syncSoon = () => { clearTimeout(syncSoonT); syncSoonT = setTimeout(syncDiff, 250); };
+
+  async function syncFlush() {
+    if (syncBusy || !syncOn() || !syncQ.length || navigator.onLine === false) { syncBadge(); return; }
+    syncBusy = true; syncBadge();
+    const batch = syncQ.slice(0, 40);
+    try {
+      const res = await fetch(prefs.syncUrl, {
+        method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ k: prefs.syncKey, ops: batch.map((o) => Object.assign({}, o, { by: prefs.syncName || '', dev: prefs.dev })) }),
+      });
+      const j = await res.json();
+      if (!j.ok) throw new Error(j.error || 'desktop sheet refused');
+      syncQ.splice(0, batch.length); saveQ();
+      syncErr = ''; syncLast = Date.now();
+      (j.results || []).forEach((r, i) => { if (r && r.dup) dupFromDesktop(batch[i], r); });
+    } catch (e) {
+      syncErr = e.message === 'wrong key' ? 'Wrong key — check desktop sync settings' : 'Not sent yet (' + (navigator.onLine === false ? 'offline' : (e.message || 'network')) + ') — will retry';
+    }
+    syncBusy = false; syncBadge();
+    if (syncQ.length && !syncErr) setTimeout(syncFlush, 50);
+  }
+  // Another phone already scanned this box into the same desktop sheet
+  function dupFromDesktop(op, r) {
+    if (op.audit.id !== state.id) return;
+    const i = state.rows.findIndex((x) => x.id === op.rid);
+    if (i < 0) return;
+    const row = state.rows.splice(i, 1)[0];
+    if (state.syncKeys) delete state.syncKeys[op.rid];
+    save(); render(); fb('dup');
+    toastStatus('dup', 'DUPLICATE — ' + (r.by || 'another phone') + ' ALREADY SCANNED IT (#' + r.sno + ' on desktop)', fullOf(row), 'Removed from this phone. Keep this box aside.');
+  }
+  setInterval(() => { if (syncQ.length) syncFlush(); }, 5000);
+  window.addEventListener('online', () => syncFlush());
+
+  function syncBadge() {
+    const b = $('syncBtn'); if (!b) return;
+    b.className = 'hbtn sync ' + (!syncOn() ? 'off' : syncErr ? 'err' : syncQ.length ? 'wait' : 'ok');
+    const needName = syncOn() && !state.customer && state.rows.length;
+    if (needName) b.className = 'hbtn sync wait';
+    b.textContent = !syncOn() ? '🖥' : needName ? '🖥 name?' : syncErr ? '🖥!' : syncQ.length ? '🖥' + syncQ.length : '🖥✓';
+    if ($('syncDlg').open) {
+      $('syncStatus').textContent = !syncOn() ? 'Desktop sync is off.' :
+        !state.customer ? 'Type the customer name at the top — it becomes the tab name on the desktop sheet.' :
+        syncErr ? syncErr + (syncQ.length ? ' · ' + syncQ.length + ' waiting' : '') :
+        syncQ.length ? 'Sending ' + syncQ.length + '…' : '✓ All scans are on the desktop sheet' + (syncLast ? ' (last sent ' + new Date(syncLast).toLocaleTimeString('en-IN') + ')' : '');
+      $('syncStatus').className = 'syncst ' + (!syncOn() ? '' : syncErr ? 'err' : syncQ.length ? 'wait' : 'ok');
+    }
+  }
+  function openSync() {
+    $('sUrl').value = prefs.syncUrl || ''; $('sKey').value = prefs.syncKey || ''; $('sName').value = prefs.syncName || '';
+    $('sOn').checked = prefs.syncOn !== false;
+    $('sExcel').value = prefs.syncUrl && prefs.syncKey ? prefs.syncUrl + '?k=' + encodeURIComponent(prefs.syncKey) + '&csv=latest' : '';
+    $('syncDlg').showModal(); syncBadge();
+  }
+  $('syncBtn').onclick = openSync;
+  $('sSave').onclick = async () => {
+    const url = $('sUrl').value.trim(), key = $('sKey').value.trim();
+    if (url && !/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) { $('syncStatus').textContent = 'Link must start with https://script.google.com/'; return; }
+    prefs.syncUrl = url; prefs.syncKey = key; prefs.syncName = $('sName').value.trim(); prefs.syncOn = $('sOn').checked; savePrefs();
+    openSync();
+    if (!syncOn()) return;
+    $('syncStatus').textContent = 'Testing connection…';
+    try {
+      const j = await (await fetch(url + '?k=' + encodeURIComponent(key), { redirect: 'follow' })).json();
+      if (!j.ok) throw new Error('wrong key');
+      syncErr = ''; $('syncStatus').textContent = '✓ Connected to "' + j.sheet + '". Sending this audit…';
+      syncDiff(); syncFlush();
+    } catch (e) { syncErr = 'Could not connect: ' + (e.message === 'wrong key' ? 'wrong key' : 'check the link'); syncBadge(); }
+  };
+  $('sResend').onclick = () => { if (!syncOn()) return; state.syncKeys = {}; syncDiff(); toastStatus('', 'RESENDING THIS AUDIT', state.rows.length + ' boxes', 'The sheet skips boxes it already has'); };
+  $('sCopyXl').onclick = async () => { try { await navigator.clipboard.writeText($('sExcel').value); $('sCopyXl').textContent = '✓ Copied'; } catch (e) { $('sExcel').select(); } };
+  $('sShare').onclick = async () => {
+    if (!prefs.syncUrl || !prefs.syncKey) { $('syncStatus').textContent = 'Save the link and key first'; return; }
+    const link = location.origin + location.pathname + '?setup=' + encodeURIComponent(btoa(JSON.stringify({ u: prefs.syncUrl, k: prefs.syncKey })));
+    const text = 'IOL Scanner — tap to connect your phone to our desktop sheet: ' + link;
+    if (navigator.share) { try { await navigator.share({ title: 'IOL Scanner desktop sync', text }); return; } catch (e) {} }
+    try { await navigator.clipboard.writeText(link); $('sShare').textContent = '✓ Link copied'; } catch (e) { prompt('Copy this link', link); }
+  };
+  // Setup link from a colleague: ?setup=...
+  (function () {
+    const m = location.search.match(/[?&]setup=([^&]+)/);
+    if (!m) return;
+    try {
+      const c = JSON.parse(atob(decodeURIComponent(m[1])));
+      if (c.u && c.k) { prefs.syncUrl = c.u; prefs.syncKey = c.k; prefs.syncOn = true; savePrefs(); }
+    } catch (e) {}
+    history.replaceState(null, '', location.pathname);
+    setTimeout(() => { openSync(); $('sName').focus(); $('syncStatus').textContent = 'Desktop link added. Type your name and tap Save & test.'; }, 400);
+  })();
+  syncBadge();
+  setTimeout(() => { syncDiff(); syncFlush(); }, 800);
+
   // ---------- misc buttons ----------
   $('undoBtn').onclick = () => {
     const r = state.rows[state.rows.length - 1]; if (!r) return;
     if (confirm('Remove last scan #' + state.rows.length + ' (' + (r.sn || r.raw) + ')?')) { state.rows.pop(); save(); render(); toastStatus('', 'REMOVED', r.sn || r.raw, ''); }
   };
   async function openAudit(a, msg) {
+    syncDiff();
     await flushLib();
     state = a; filter = 'all'; $('search').value = '';
     $('customer').value = state.customer || '';
@@ -586,7 +714,7 @@
         if (cPow >= 0 && row[cPow]) { const pm = String(row[cPow]).match(/[+-]?\d{1,2}(?:\.\d{1,2})?/); if (pm) { r.power = parseFloat(pm[0]); r.powerText = P.fmtPower(r.power); } }
         if (cExp >= 0 && row[cExp]) r.expiry = String(row[cExp]).trim();
         const key = r.serial || r.raw; if (seen.has(key)) return; seen.add(key);
-        a.rows.push({ full: P.fullContent(r.raw), sn: r.serial, power: r.power, powerText: r.powerText, exp: r.expiry, lot: r.lot, gtin: r.gtin, mfg: r.mfg, raw: r.raw, kind: r.kind === 'unknown' ? 'other' : r.kind, t: Date.now() });
+        a.rows.push({ id: rid(), full: P.fullContent(r.raw), sn: r.serial, power: r.power, powerText: r.powerText, exp: r.expiry, lot: r.lot, gtin: r.gtin, mfg: r.mfg, raw: r.raw, kind: r.kind === 'unknown' ? 'other' : r.kind, t: Date.now() });
       });
       if (!a.rows.length) { alert('No IOL rows found in ' + f.name); return; }
       a.rows.forEach((r) => { if (r.gtin && r.power != null && gmap[r.gtin] == null) gmap[r.gtin] = r.power; });
@@ -614,6 +742,8 @@
   $('soundBtn').textContent = prefs.sound ? '🔊 Sound on' : '🔈 Sound off';
   $('customer').value = state.customer || '';
   $('customer').addEventListener('input', () => { state.customer = $('customer').value; save(); });
+  $('customer').addEventListener('blur', () => { if (window.__syncSoon) window.__syncSoon(); });
+  $('customer').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('customer').blur(); });
 
   Object.keys(gmap).forEach(applyGmap);
   render();
@@ -635,5 +765,5 @@
     navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => reg.update()).catch(() => {});
     navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadCtrl && !running) location.reload(); });
   }
-  window.__iol = { cropRect, detect: (x) => detector.detect(x), openLib, renderLib, flushLib, gmap: () => gmap, handleRaw, state: () => state, buildXlsx }; // for testing
+  window.__iol = { syncQ: () => syncQ, syncFlush, cropRect, detect: (x) => detector.detect(x), openLib, renderLib, flushLib, gmap: () => gmap, handleRaw, state: () => state, buildXlsx }; // for testing
 })();
