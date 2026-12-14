@@ -19,6 +19,9 @@
   header{display:flex;gap:8px;align-items:center;padding:10px 12px;background:#0b3d2e;position:sticky;top:0;z-index:5}
   header input{flex:1;min-width:0;background:#0f4a38;border:1px solid #1f6b52;color:#fff;border-radius:10px;padding:9px 10px;font-size:15px}
   header input::placeholder{color:#8fc4ad}
+  header input.needname{border:2px solid #ffb020;background:#4a3510;animation:nn 1s ease-in-out infinite alternate}
+  header input.needname::placeholder{color:#ffd27a;font-weight:700}
+  @keyframes nn{to{box-shadow:0 0 0 4px rgba(255,176,32,.35)}}
   .hbtn{width:44px;height:44px;flex:none;border:0;border-radius:10px;background:#0f4a38;color:#fff;font-size:22px}
   .hbtn.sync{width:auto;min-width:44px;padding:0 8px;font-size:15px;font-weight:700}
   .hbtn.sync.ok{background:#14532d;color:#86efac}.hbtn.sync.wait{background:#713f12;color:#fde68a}.hbtn.sync.err{background:#7f1d1d;color:#fecaca}.hbtn.sync.off{opacity:.55}
@@ -251,9 +254,9 @@
   </form>
 </dialog>
 
-<script src="parser.js?v=10"></script>
-<script src="store.js?v=10"></script>
-<script src="xlsx.mini.min.js?v=10"></script>
-<script src="app.js?v=10"></script>
+<script src="parser.js?v=11"></script>
+<script src="store.js?v=11"></script>
+<script src="xlsx.mini.min.js?v=11"></script>
+<script src="app.js?v=11"></script>
 </body>
 </html>

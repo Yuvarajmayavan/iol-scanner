@@ -136,6 +136,7 @@
     addTimes.push(now); if (addTimes.length > 20) addTimes.shift();
     save(); render();
     announce(row, state.rows.length - 1, 'ADDED');
+    if (syncOn() && !state.customer) toastStatus('warn', '#' + state.rows.length + ' ADDED · TYPE CUSTOMER NAME TO SEND TO PC', fullOf(row), 'Scans wait on the phone until the customer name is typed at the top');
     showRate();
     nextPowerAsk();
   }
@@ -569,10 +570,12 @@
     b.className = 'hbtn sync ' + (!syncOn() ? 'off' : syncErr ? 'err' : syncQ.length ? 'wait' : 'ok');
     const needName = syncOn() && !state.customer && state.rows.length;
     if (needName) b.className = 'hbtn sync wait';
+    $('customer').classList.toggle('needname', !!needName);
+    $('customer').placeholder = needName ? 'Type customer name to send ⬅' : 'Customer / hospital name';
     b.textContent = !syncOn() ? '🖥' : needName ? '🖥 name?' : syncErr ? '🖥!' : syncQ.length ? '🖥' + syncQ.length : '🖥✓';
     if ($('syncDlg').open) {
       $('syncStatus').textContent = !syncOn() ? 'Desktop sync is off.' :
-        !state.customer ? (syncErr ? syncErr : '✓ Connected. Now type the customer name at the top — it becomes the tab name on the desktop sheet.') :
+        !state.customer ? (state.rows.length ? '⚠ ' + state.rows.length + ' scan(s) waiting — type the CUSTOMER NAME at the top to send them.' : '✓ Connected. Type the customer name at the top, then scan.') :
         syncErr ? syncErr + (syncQ.length ? ' · ' + syncQ.length + ' waiting' : '') :
         syncQ.length ? 'Sending ' + syncQ.length + '…' : '✓ All scans are on the desktop' + (syncLast ? ' (last sent ' + new Date(syncLast).toLocaleTimeString('en-IN') + ')' : '');
       $('syncStatus').className = 'syncst ' + (!syncOn() ? '' : syncErr ? 'err' : syncQ.length ? 'wait' : 'ok');
@@ -597,15 +600,16 @@
     $('sExcel').value = prefs.syncUrl && prefs.syncKey ? prefs.syncUrl + '?k=' + encodeURIComponent(prefs.syncKey) + '&csv=latest' : '';
     $('syncDlg').showModal(); syncBadge();
   }
-  $('syncBtn').onclick = openSync;
+  $('syncBtn').onclick = () => { if (syncOn() && !state.customer && state.rows.length) { $('customer').focus(); toastStatus('warn', 'TYPE THE CUSTOMER NAME', state.rows.length + ' scan(s) waiting', 'They go to the PC as soon as you type it and tap outside'); return; } openSync(); };
   $('deskDisc').onclick = () => { prefs.desk = ''; savePrefs(); openSync(); syncBadge(); };
   $('sName2').addEventListener('change', () => { prefs.syncName = $('sName2').value.trim(); savePrefs(); });
   $('sSave').onclick = async () => {
     const url = $('sUrl').value.trim(), key = $('sKey').value.trim();
     if (url && !/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) { $('syncStatus').textContent = 'Link must start with https://script.google.com/'; return; }
     prefs.syncUrl = url; prefs.syncKey = key; prefs.syncName = $('sName2').value.trim(); prefs.syncOn = $('sOn').checked; savePrefs();
+    syncErr = '';
     openSync();
-    if (!syncOn()) return;
+    if (!syncOn() || !url) { syncBadge(); syncFlush(); return; }   // no sheet link entered: nothing to test
     $('syncStatus').textContent = 'Testing connection…';
     try {
       const j = await (await fetch(url + '?k=' + encodeURIComponent(key), { redirect: 'follow' })).json();
