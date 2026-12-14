@@ -561,7 +561,7 @@
     b.textContent = !syncOn() ? '🖥' : needName ? '🖥 name?' : syncErr ? '🖥!' : syncQ.length ? '🖥' + syncQ.length : '🖥✓';
     if ($('syncDlg').open) {
       $('syncStatus').textContent = !syncOn() ? 'Desktop sync is off.' :
-        !state.customer ? 'Type the customer name at the top — it becomes the tab name on the desktop sheet.' :
+        !state.customer ? (syncErr ? syncErr : '✓ Connected. Now type the customer name at the top — it becomes the tab name on the desktop sheet.') :
         syncErr ? syncErr + (syncQ.length ? ' · ' + syncQ.length + ' waiting' : '') :
         syncQ.length ? 'Sending ' + syncQ.length + '…' : '✓ All scans are on the desktop sheet' + (syncLast ? ' (last sent ' + new Date(syncLast).toLocaleTimeString('en-IN') + ')' : '');
       $('syncStatus').className = 'syncst ' + (!syncOn() ? '' : syncErr ? 'err' : syncQ.length ? 'wait' : 'ok');
