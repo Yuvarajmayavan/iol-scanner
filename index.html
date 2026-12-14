@@ -185,12 +185,20 @@
 
 <dialog id="syncDlg">
   <form method="dialog">
-    <h3>🖥 Desktop sync</h3>
-    <p class="help" style="padding:0">Every scan is sent to a shared Google Sheet in 1–3 seconds. Open the sheet (or the Excel live link) on the desktop. Scans wait on the phone if there is no internet and go when it is back.</p>
+    <h3>🖥 Send scans to a PC</h3>
     <div class="syncst" id="syncStatus"></div>
+    <div id="deskOff">
+      <p class="help" style="padding:8px 0 0"><b>1.</b> On the PC, open <b>yuvarajmayavan.github.io/iol-scanner/desk.html</b><br><b>2.</b> Tap ▶ Start scanning on this phone and point it at the QR on the PC screen.<br>Scans then appear on the PC in a few seconds. No sign-in needed.</p>
+    </div>
+    <div id="deskOn" hidden>
+      <p style="margin:10px 0 0">Connected to desk <b id="deskCode"></b></p>
+      <div class="row" style="margin-top:8px"><button type="button" class="btn" id="deskDisc">Disconnect</button></div>
+    </div>
+    <label>Your name (shown on the PC as "Scanned by")</label><input id="sName2" autocomplete="off" placeholder="e.g. Ravi">
+    <details style="margin-top:14px"><summary style="color:var(--muted)">Advanced: Google Sheet link (owner's sheet)</summary>
     <label>Desktop sheet link (Apps Script web app)</label><input id="sUrl" autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec">
     <label>Key</label><input id="sKey" autocomplete="off">
-    <label>Your name (shown as "Scanned by")</label><input id="sName" autocomplete="off" placeholder="e.g. Yuvaraj">
+    <input id="sName" type="hidden">
     <label class="switch"><input type="checkbox" id="sOn" checked> Send scans to the desktop</label>
     <div class="row"><button type="button" class="btn primary" id="sSave">Save &amp; test</button></div>
     <div class="row">
@@ -199,6 +207,7 @@
     </div>
     <label>Excel live link (Excel → Data → From Web)</label>
     <div class="row" style="margin-top:4px"><input id="sExcel" readonly style="flex:3"><button type="button" class="btn" id="sCopyXl" style="flex:1">Copy</button></div>
+    </details>
     <div class="row"><button class="btn" value="close">Close</button></div>
   </form>
 </dialog>
@@ -242,9 +251,9 @@
   </form>
 </dialog>
 
-<script src="parser.js?v=9"></script>
-<script src="store.js?v=9"></script>
-<script src="xlsx.mini.min.js?v=9"></script>
-<script src="app.js?v=9"></script>
+<script src="parser.js?v=10"></script>
+<script src="store.js?v=10"></script>
+<script src="xlsx.mini.min.js?v=10"></script>
+<script src="app.js?v=10"></script>
 </body>
 </html>

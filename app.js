@@ -89,6 +89,8 @@
       if (seen.size > 400) for (const [k, t] of seen) if (now - t > 5000) seen.delete(k);
       if (ls && now - ls < 2500) return;                              // same code still in view
     }
+    const dm = raw.match(/[?&]desk=([A-HJ-NP-Z2-9]{8})\b/);
+    if (dm) { pairDesk(dm[1]); return; }                              // the PC desk QR, not a lens box
     const r = P.parse(raw);
     if (r.kind === 'bad') {                                           // failed check digit / date: a misread
       if (source === 'camera') { seen.delete(raw); return; }          // ignore, next frame will read it right
@@ -490,7 +492,11 @@
   const SQ = 'iolAudit.syncQ';
   if (!prefs.dev) { prefs.dev = 'd' + Math.random().toString(36).slice(2, 10); savePrefs(); }
   let syncQ = load(SQ, { ops: [] }).ops, syncBusy = false, syncErr = '', syncLast = 0, syncSoonT = null;
-  const syncOn = () => !!(prefs.syncUrl && prefs.syncKey && prefs.syncOn !== false);
+  const RELAY = 'https://script.google.com/macros/s/AKfycbyUxhquwkHbpurx-kWqmX97RE0Jdden2sprOjqGrY5SWRzFkJyEIYRPvlWzVTNAi5-7/exec';
+  const syncOn = () => !!(prefs.desk || (prefs.syncUrl && prefs.syncKey)) && prefs.syncOn !== false;
+  const destOf = () => prefs.desk ? { desk: prefs.desk } : { url: prefs.syncUrl, k: prefs.syncKey };
+  const destId = (d) => d.desk ? 'desk:' + d.desk : 'sheet:' + d.url;
+  const deskLabel = (c) => c.slice(0, 4) + '-' + c.slice(4);
   const saveQ = () => { try { localStorage.setItem(SQ, JSON.stringify({ ops: syncQ })); } catch (e) {} };
   const sigOf = (r) => JSON.stringify([fullOf(r), r.sn || '', r.powerText || '', r.exp || '', flagsOf(r).join(', ') || 'OK', r.lot || '', r.gtin || '']);
   const rowMsg = (r) => ({ full: fullOf(r), sn: r.sn || '', power: r.powerText || '', exp: r.exp || '', status: flagsOf(r).join(', ') || 'OK', lot: r.lot || '', gtin: r.gtin || '', t: r.t });
@@ -501,18 +507,20 @@
     if (!syncOn()) return;
     // wait for the customer name (it names the desktop tab), and don't send a half-typed name
     if (!state.customer || document.activeElement === $('customer')) { syncBadge(); return; }
+    const dest = destOf(), did = destId(dest);
+    if (state.syncDest !== did) { state.syncKeys = {}; state.syncDest = did; }   // new desk/sheet: send the whole audit there
     const keys = state.syncKeys || (state.syncKeys = {}), au = auditInfo(), seenIds = {};
     let n = 0;
     state.rows.forEach((r) => {
       if (!r.id) r.id = rid();
       seenIds[r.id] = 1;
       const sig = sigOf(r), key = r.sn || fullOf(r), rec = keys[r.id];
-      if (!rec) { syncQ.push({ type: 'add', rid: r.id, audit: au, row: rowMsg(r) }); n++; }
-      else if (rec.sig !== sig) { syncQ.push({ type: 'update', rid: r.id, oldKey: rec.key, audit: au, row: rowMsg(r) }); n++; }
+      if (!rec) { syncQ.push({ dest, type: 'add', rid: r.id, audit: au, row: rowMsg(r) }); n++; }
+      else if (rec.sig !== sig) { syncQ.push({ dest, type: 'update', rid: r.id, oldKey: rec.key, audit: au, row: rowMsg(r) }); n++; }
       else return;
       keys[r.id] = { key, sig };
     });
-    Object.keys(keys).forEach((id) => { if (!seenIds[id]) { syncQ.push({ type: 'delete', rid: id, oldKey: keys[id].key, audit: au }); delete keys[id]; n++; } });
+    Object.keys(keys).forEach((id) => { if (!seenIds[id]) { syncQ.push({ dest, type: 'delete', rid: id, oldKey: keys[id].key, audit: au }); delete keys[id]; n++; } });
     if (n) {
       try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
       saveQ(); syncBadge(); syncFlush();
@@ -523,11 +531,14 @@
   async function syncFlush() {
     if (syncBusy || !syncOn() || !syncQ.length || navigator.onLine === false) { syncBadge(); return; }
     syncBusy = true; syncBadge();
-    const batch = syncQ.slice(0, 40);
+    const d0 = syncQ[0].dest || destOf(), id0 = destId(d0);
+    let n = 0; while (n < syncQ.length && n < 40 && destId(syncQ[n].dest || d0) === id0) n++;
+    const batch = syncQ.slice(0, n);
+    const ops = batch.map((o) => { const c = Object.assign({}, o, { by: prefs.syncName || '', dev: prefs.dev }); delete c.dest; return c; });
     try {
-      const res = await fetch(prefs.syncUrl, {
+      const res = await fetch(d0.desk ? RELAY : d0.url, {
         method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ k: prefs.syncKey, ops: batch.map((o) => Object.assign({}, o, { by: prefs.syncName || '', dev: prefs.dev })) }),
+        body: JSON.stringify(d0.desk ? { desk: d0.desk, ops } : { k: d0.k, ops }),
       });
       const j = await res.json();
       if (!j.ok) throw new Error(j.error || 'desktop sheet refused');
@@ -535,7 +546,7 @@
       syncErr = ''; syncLast = Date.now();
       (j.results || []).forEach((r, i) => { if (r && r.dup) dupFromDesktop(batch[i], r); });
     } catch (e) {
-      syncErr = e.message === 'wrong key' ? 'Wrong key — check desktop sync settings' : 'Not sent yet (' + (navigator.onLine === false ? 'offline' : (e.message || 'network')) + ') — will retry';
+      syncErr = e.message === 'wrong key' ? 'Wrong key — check desktop sync settings' : e.message === 'bad desk code' ? 'Bad desk code — scan the desk QR again' : 'Not sent yet (' + (navigator.onLine === false ? 'offline' : (e.message || 'network')) + ') — will retry';
     }
     syncBusy = false; syncBadge();
     if (syncQ.length && !syncErr) setTimeout(syncFlush, 50);
@@ -563,21 +574,36 @@
       $('syncStatus').textContent = !syncOn() ? 'Desktop sync is off.' :
         !state.customer ? (syncErr ? syncErr : '✓ Connected. Now type the customer name at the top — it becomes the tab name on the desktop sheet.') :
         syncErr ? syncErr + (syncQ.length ? ' · ' + syncQ.length + ' waiting' : '') :
-        syncQ.length ? 'Sending ' + syncQ.length + '…' : '✓ All scans are on the desktop sheet' + (syncLast ? ' (last sent ' + new Date(syncLast).toLocaleTimeString('en-IN') + ')' : '');
+        syncQ.length ? 'Sending ' + syncQ.length + '…' : '✓ All scans are on the desktop' + (syncLast ? ' (last sent ' + new Date(syncLast).toLocaleTimeString('en-IN') + ')' : '');
       $('syncStatus').className = 'syncst ' + (!syncOn() ? '' : syncErr ? 'err' : syncQ.length ? 'wait' : 'ok');
     }
   }
+  function pairDesk(c) {
+    const same = prefs.desk === c && prefs.syncOn !== false;
+    prefs.desk = c; prefs.syncOn = true; savePrefs();
+    fb('ok');
+    if (same) { toastStatus('ok', 'ALREADY CONNECTED TO DESK ' + deskLabel(c), '🖥', 'Scan boxes — they appear on the PC'); return; }
+    if (!prefs.syncName) { const nm = prompt('Connected to desk ' + deskLabel(c) + '.\nYour name (shown on the PC as "Scanned by"):', ''); if (nm) { prefs.syncName = nm.trim(); savePrefs(); } }
+    syncErr = ''; syncBadge();
+    toastStatus('ok', 'CONNECTED TO DESK ' + deskLabel(c), '🖥 ✓', state.customer ? 'Scan boxes — they appear on the PC in a few seconds' : 'Type the customer name at the top, then scan boxes');
+    if (!state.customer) $('customer').focus();
+    setTimeout(() => { syncDiff(); syncFlush(); }, 300);
+  }
   function openSync() {
-    $('sUrl').value = prefs.syncUrl || ''; $('sKey').value = prefs.syncKey || ''; $('sName').value = prefs.syncName || '';
+    $('deskOn').hidden = !prefs.desk; $('deskOff').hidden = !!prefs.desk;
+    if (prefs.desk) $('deskCode').textContent = deskLabel(prefs.desk);
+    $('sUrl').value = prefs.syncUrl || ''; $('sKey').value = prefs.syncKey || ''; $('sName').value = prefs.syncName || ''; $('sName2').value = prefs.syncName || '';
     $('sOn').checked = prefs.syncOn !== false;
     $('sExcel').value = prefs.syncUrl && prefs.syncKey ? prefs.syncUrl + '?k=' + encodeURIComponent(prefs.syncKey) + '&csv=latest' : '';
     $('syncDlg').showModal(); syncBadge();
   }
   $('syncBtn').onclick = openSync;
+  $('deskDisc').onclick = () => { prefs.desk = ''; savePrefs(); openSync(); syncBadge(); };
+  $('sName2').addEventListener('change', () => { prefs.syncName = $('sName2').value.trim(); savePrefs(); });
   $('sSave').onclick = async () => {
     const url = $('sUrl').value.trim(), key = $('sKey').value.trim();
     if (url && !/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) { $('syncStatus').textContent = 'Link must start with https://script.google.com/'; return; }
-    prefs.syncUrl = url; prefs.syncKey = key; prefs.syncName = $('sName').value.trim(); prefs.syncOn = $('sOn').checked; savePrefs();
+    prefs.syncUrl = url; prefs.syncKey = key; prefs.syncName = $('sName2').value.trim(); prefs.syncOn = $('sOn').checked; savePrefs();
     openSync();
     if (!syncOn()) return;
     $('syncStatus').textContent = 'Testing connection…';
@@ -597,6 +623,12 @@
     if (navigator.share) { try { await navigator.share({ title: 'IOL Scanner desktop sync', text }); return; } catch (e) {} }
     try { await navigator.clipboard.writeText(link); $('sShare').textContent = '✓ Link copied'; } catch (e) { prompt('Copy this link', link); }
   };
+  (function () {
+    const m = location.search.match(/[?&]desk=([A-HJ-NP-Z2-9]{8})\b/);
+    if (!m) return;
+    history.replaceState(null, '', location.pathname);
+    setTimeout(() => pairDesk(m[1]), 500);
+  })();
   // Setup link from a colleague: ?setup=...
   (function () {
     const m = location.search.match(/[?&]setup=([^&]+)/);

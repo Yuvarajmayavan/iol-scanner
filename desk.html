@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IOL Scanner Desk</title>
+<link rel="icon" href="icon-192.png">
+<style>
+  /* VOICE: calm stock-room ledger. IDEA: a live goods-received register. PICTURE: the QR pass + the register.
+     COLOUR: scanner green #0b3d2e, white paper, one alert red. TYPE: system UI, tabular numbers. LAYOUT: pairing card left, register right. */
+  :root{color-scheme:light dark;--bg:light-dark(#f4f7f5,#0e1512);--paper:light-dark(#fff,#16201c);--ink:light-dark(#102019,#eaf3ee);--muted:light-dark(#5d6f66,#93a59c);
+    --line:light-dark(#dfe7e2,#26332d);--brand:#0b3d2e;--ok:light-dark(#0f8a52,#2fd98a);--warn:light-dark(#a86200,#ffb020);--bad:light-dark(#c62828,#ff5252);--new:light-dark(#e3f8ec,#173a2a)}
+  :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+  *{box-sizing:border-box;min-width:0}
+  body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+  header{background:var(--brand);color:#fff;padding:12px clamp(14px,3vw,28px);display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+  header h1{margin:0;font-size:20px;flex:1}
+  .live{font-size:13px;padding:5px 10px;border-radius:20px;background:#062a1f;color:#9fd8bf}
+  .live.on{color:#86efac}.live.err{color:#fecaca;background:#5b1414}
+  main{display:grid;grid-template-columns:minmax(260px,320px) minmax(0,1fr);gap:20px;padding:20px clamp(14px,3vw,28px);max-width:1500px;margin:0 auto}
+  @media(max-width:860px){main{grid-template-columns:minmax(0,1fr)}}
+  .card{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:18px}
+  button{font:inherit;font-weight:600;border:1px solid var(--line);background:var(--paper);color:var(--ink);border-radius:10px;padding:10px 14px;min-height:44px;cursor:pointer}
+  button.primary{background:var(--brand);color:#fff;border-color:var(--brand)}
+  button:focus-visible{outline:3px solid var(--ok);outline-offset:2px}
+</style>
+</head>
+<body>
+<header>
+  <h1>IOL Scanner — Desk</h1>
+  <span class="live" id="live">Connecting…</span>
+</header>
+
+<main>
+<style>
+  .pair{text-align:center;align-self:start;position:sticky;top:16px}
+  #qr{width:100%;max-width:250px;aspect-ratio:1;margin:6px auto 10px;background:#fff;border-radius:10px;padding:10px}
+  #qr svg{width:100%;height:100%;display:block}
+  .code{font-size:30px;font-weight:800;letter-spacing:.12em;font-variant-numeric:tabular-nums}
+  .pair ol{text-align:left;padding-left:20px;margin:14px 0 0;color:var(--muted)}
+  .pair ol li{margin:6px 0}
+  .pair .small{font-size:12px;color:var(--muted);margin-top:12px}
+</style>
+<section class="card pair">
+  <div style="font-weight:700">Scan this with the IOL Scanner app</div>
+  <div id="qr" aria-label="Desk QR code"></div>
+  <div class="code" id="code">— — — —</div>
+  <ol>
+    <li>Open <b>IOL Scanner</b> on your phone.</li>
+    <li>Tap <b>▶ Start scanning</b> and point it at this QR. The phone says <b>"Connected to desk"</b>.</li>
+    <li>Scan boxes. They appear here in a few seconds. Any number of phones can join.</li>
+  </ol>
+  <div class="small">Keep this page open. This code is private to this PC; a new code starts a fresh desk.</div>
+  <div style="margin-top:12px"><button id="newCode">New desk code</button></div>
+</section>
+
+<style>
+  .reg{display:flex;flex-direction:column;gap:14px}
+  .top{display:flex;gap:16px;align-items:flex-end;flex-wrap:wrap}
+  .big{font-size:52px;font-weight:800;line-height:1;font-variant-numeric:tabular-nums}
+  .top .lbl{color:var(--muted);font-size:13px}
+  .grow{flex:1}
+  .acts{display:flex;gap:8px;flex-wrap:wrap}
+  .tabs{display:flex;gap:8px;overflow-x:auto;padding-bottom:2px}
+  .tabs button{flex:none;font-weight:600}
+  .tabs button.sel{background:var(--brand);color:#fff;border-color:var(--brand)}
+  .tw{overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:var(--paper)}
+  table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+  th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+  th{position:sticky;top:0;background:var(--paper);font-size:12px;color:var(--muted);font-weight:600;white-space:nowrap}
+  td.n{text-align:right;color:var(--muted);width:48px}
+  td.full{word-break:break-all;min-width:260px;font-size:13px}
+  td.nw{white-space:nowrap}
+  tr.fresh td{background:var(--new);transition:background 2s}
+  .st-bad{color:var(--bad);font-weight:700}.st-warn{color:var(--warn);font-weight:700}
+  .empty{padding:40px 16px;text-align:center;color:var(--muted)}
+  .xl{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px;color:var(--muted)}
+  .xl input{flex:1;min-width:200px;font:13px ui-monospace,monospace;padding:9px;border:1px solid var(--line);border-radius:8px;background:var(--paper);color:var(--ink)}
+  #toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--brand);color:#fff;padding:10px 16px;border-radius:10px;opacity:0;transition:opacity .2s;pointer-events:none}
+  #toast.show{opacity:1}
+</style>
+<section class="reg">
+  <div class="top">
+    <div><div class="big" id="count">0</div><div class="lbl" id="countLbl">boxes</div></div>
+    <div class="grow"></div>
+    <div class="acts">
+      <button class="primary" id="dl">⬇ Download Excel</button>
+      <button id="copy">Copy for Excel</button>
+      <label style="display:flex;align-items:center;gap:6px;font-size:14px"><input type="checkbox" id="beep" checked> Beep on new box</label>
+    </div>
+  </div>
+  <div class="tabs" id="tabs"></div>
+  <div class="tw"><table><thead><tr><th>S.No</th><th>Scanned Content</th><th>Serial No</th><th>Power</th><th>Expiry</th><th>Status</th><th>Scanned by</th><th>Time</th></tr></thead>
+    <tbody id="rows"><tr><td colspan="8" class="empty">Waiting for the first scan…</td></tr></tbody></table></div>
+  <div class="xl">Excel live link (Excel → Data → From Web → refresh every 1 min):
+    <input id="xlLink" readonly><button id="xlCopy">Copy</button></div>
+</section>
+</main>
+<div id="toast"></div>
+
+<script src="qrcode.js"></script>
+<script src="xlsx.mini.min.js"></script>
+<script>
+{
+  const RELAY = 'https://script.google.com/macros/s/AKfycbyUxhquwkHbpurx-kWqmX97RE0Jdden2sprOjqGrY5SWRzFkJyEIYRPvlWzVTNAi5-7/exec';
+  const ABC = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const store = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} } };
+  function newCode() { const a = new Uint32Array(8); crypto.getRandomValues(a); return Array.from(a, (x) => ABC[x % ABC.length]).join(''); }
+  let code = store.get('iolDesk.code');
+  if (!/^[A-HJ-NP-Z2-9]{8}$/.test(code || '')) { code = newCode(); store.set('iolDesk.code', code); }
+  let data = [], v = '', sel = 0, seenKeys = null, fresh = new Set(), failN = 0;
+
+  function toast(t) { const el = $('toast'); el.textContent = t; el.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('show'), 2200); }
+  function showCode() {
+    const link = location.origin + location.pathname.replace(/desk\.html$/, '') + '?desk=' + code;
+    const q = qrcode(0, 'M'); q.addData(link); q.make();
+    $('qr').innerHTML = q.createSvgTag({ cellSize: 6, margin: 0, scalable: true });
+    $('code').textContent = code.slice(0, 4) + '-' + code.slice(4);
+    $('xlLink').value = RELAY + '?desk=' + code + '&csv=1';
+    document.title = 'IOL Scanner Desk · ' + code.slice(0, 4) + '-' + code.slice(4);
+  }
+
+  let actx = null;
+  function beep() {
+    if (!$('beep').checked) return;
+    try { actx = actx || new AudioContext(); const o = actx.createOscillator(), g = actx.createGain(); o.frequency.value = 2400; g.gain.value = 0.08; o.connect(g); g.connect(actx.destination); o.start(); o.stop(actx.currentTime + 0.08); } catch (e) {}
+  }
+
+  function render() {
+    const tabs = $('tabs');
+    tabs.innerHTML = data.map((t, i) => '<button data-i="' + i + '" class="' + (i === sel ? 'sel' : '') + '">' + esc(t.name) + ' · ' + Math.max(0, t.rows.length - 1) + '</button>').join('');
+    tabs.querySelectorAll('button').forEach((b) => { b.onclick = () => { sel = +b.dataset.i; render(); }; });
+    const t = data[sel];
+    const rows = t ? t.rows.slice(1) : [];
+    $('count').textContent = rows.length;
+    $('countLbl').textContent = t ? 'boxes · ' + t.name : 'boxes';
+    if (!rows.length) { $('rows').innerHTML = '<tr><td colspan="8" class="empty">Waiting for the first scan…</td></tr>'; return; }
+    $('rows').innerHTML = rows.slice().reverse().map((r) => {
+      const st = r[5] || 'OK', cls = /EXPIRED/.test(st) ? 'st-bad' : st !== 'OK' ? 'st-warn' : '';
+      return '<tr class="' + (fresh.has(t.name + '|' + (r[2] || r[1])) ? 'fresh' : '') + '"><td class="n">' + esc(r[0]) + '</td><td class="full">' + esc(r[1]) + '</td><td class="nw">' + esc(r[2]) +
+        '</td><td class="nw">' + esc(r[3]) + '</td><td class="nw">' + esc(r[4]) + '</td><td class="nw ' + cls + '">' + esc(st) + '</td><td>' + esc(r[9] || '') + '</td><td class="nw">' + esc(r[8] || '') + '</td></tr>';
+    }).join('');
+  }
+
+  async function poll() {
+    try {
+      const j = await (await fetch(RELAY + '?desk=' + code + (v ? '&v=' + encodeURIComponent(v) : ''), { redirect: 'follow' })).json();
+      if (!j.ok) throw new Error(j.error || 'relay');
+      failN = 0;
+      $('live').className = 'live on';
+      $('live').textContent = '● Live · checked ' + new Date().toLocaleTimeString('en-IN');
+      if (!j.same) {
+        const prevName = data[sel] && data[sel].name;
+        const keys = new Set(); (j.tabs || []).forEach((t) => t.rows.slice(1).forEach((r) => keys.add(t.name + '|' + (r[2] || r[1]))));
+        fresh = new Set();
+        if (seenKeys) keys.forEach((k) => { if (!seenKeys.has(k)) fresh.add(k); });
+        const grew = seenKeys && fresh.size;
+        seenKeys = keys; data = j.tabs || []; v = j.v;
+        // follow the audit that just got new boxes
+        const hot = [...fresh][0];
+        sel = hot ? Math.max(0, data.findIndex((t) => hot.startsWith(t.name + '|'))) : Math.max(0, data.findIndex((t) => t.name === prevName));
+        render();
+        if (grew) { beep(); toast('+' + fresh.size + ' new box' + (fresh.size > 1 ? 'es' : '')); }
+      }
+    } catch (e) {
+      failN++;
+      $('live').className = 'live err';
+      $('live').textContent = navigator.onLine === false ? 'No internet — will reconnect' : 'Reconnecting…';
+    }
+    setTimeout(poll, document.hidden ? 15000 : Math.min(2500 * (1 + failN), 20000));
+  }
+
+  function tableAoa() { const t = data[sel]; return t ? t.rows.map((r) => r.slice(0, 10)) : []; }
+  $('dl').onclick = () => {
+    const t = data[sel]; if (!t || t.rows.length < 2) { toast('Nothing scanned yet'); return; }
+    const ws = XLSX.utils.aoa_to_sheet(tableAoa());
+    ws['!cols'] = [6, 70, 14, 9, 10, 14, 16, 18, 20, 14].map((w) => ({ wch: w }));
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Audit');
+    const d = new Date(), pad = (n) => String(n).padStart(2, '0');
+    XLSX.writeFile(wb, 'IOL_Audit_' + t.name.replace(/[^A-Za-z0-9 _-]/g, ' ').trim().replace(/\s+/g, '_') + '_' + d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + '.xlsx');
+  };
+  $('copy').onclick = async () => {
+    const aoa = tableAoa(); if (aoa.length < 2) { toast('Nothing scanned yet'); return; }
+    try { await navigator.clipboard.writeText(aoa.map((r) => r.join('\t')).join('\n')); toast('Copied — paste into Excel (Ctrl+V)'); } catch (e) { toast('Copy blocked — use Download Excel'); }
+  };
+  $('xlCopy').onclick = async () => { try { await navigator.clipboard.writeText($('xlLink').value); toast('Excel link copied'); } catch (e) { $('xlLink').select(); } };
+  $('newCode').onclick = () => {
+    if (!confirm('Start a new desk code? Phones must scan the new QR, and the current list will no longer show on this page. Download its Excel first if you need it.')) return;
+    code = newCode(); store.set('iolDesk.code', code); data = []; v = ''; seenKeys = null; sel = 0; showCode(); render();
+  };
+
+  showCode(); render(); poll();
+}
+</script>
+</body>
+</html>

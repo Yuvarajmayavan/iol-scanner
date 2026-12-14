@@ -5,12 +5,22 @@
  */
 const KEY = 'CHANGE_ME';                 // shared secret; the phone app sends it with every request
 const HEAD = ['S.No', 'Scanned Content', 'Serial No', 'Power', 'Expiry', 'Status', 'LOT', 'UDI-DI (GTIN)', 'Scan time', 'Scanned by', 'Device'];
+const DESK_RE = /^[A-HJ-NP-Z2-9]{8}$/;   // desk codes: 8 characters, no 0/O/1/I
 const C = { SNO: 1, FULL: 2, SN: 3, POW: 4, EXP: 5, STATUS: 6, LOT: 7, GTIN: 8, TIME: 9, BY: 10, DEV: 11 };
 
 function doPost(e) {
   let body;
   try { body = JSON.parse(e.postData.contents); } catch (err) { return out({ ok: false, error: 'bad json' }); }
-  if (body.k !== KEY) return out({ ok: false, error: 'wrong key' });
+  const desk = body.desk ? String(body.desk) : '';
+  if (desk) {
+    // Desk mode: a PC page shows a random 8-character desk code as a QR; phones that scan it send here.
+    if (!DESK_RE.test(desk)) return out({ ok: false, error: 'bad desk code' });
+    (body.ops || []).forEach(function (op) {
+      op.audit = op.audit || {};
+      op.audit.name = (op.audit.name || 'Untitled audit') + ' #' + desk;
+      op.audit.id = desk + ':' + op.audit.id;
+    });
+  } else if (body.k !== KEY) return out({ ok: false, error: 'wrong key' });
   const lock = LockService.getScriptLock();
   lock.waitLock(25000);
   try {
@@ -18,6 +28,7 @@ function doPost(e) {
       try { return applyOp(op); } catch (err) { return { ok: false, error: String(err) }; }
     });
     SpreadsheetApp.flush();
+    if (desk) CacheService.getScriptCache().put('v_' + desk, String(Date.now()), 21600);
     return out({ ok: true, results: results });
   } finally { lock.releaseLock(); }
 }
@@ -27,6 +38,7 @@ function doPost(e) {
 // GET ?k=KEY&csv=<tab name>  -> CSV of that audit
 function doGet(e) {
   const p = e.parameter || {};
+  if (p.desk) return deskGet_(p);
   if (p.k !== KEY) return ContentService.createTextOutput('wrong key');
   if (!p.csv) return out({ ok: true, sheet: SpreadsheetApp.getActive().getName() });
   const ss = SpreadsheetApp.getActive();
@@ -35,6 +47,33 @@ function doGet(e) {
   const v = sh.getDataRange().getDisplayValues().map(function (r) { return r.slice(0, C.BY); });
   const csv = v.map(function (r) { return r.map(function (c) { return /[",\n]/.test(c) ? '"' + c.replace(/"/g, '""') + '"' : c; }).join(','); }).join('\r\n');
   return ContentService.createTextOutput(csv).setMimeType(ContentService.MimeType.CSV);
+}
+
+// GET ?desk=CODE[&v=lastVersion]  -> that desk's audits as JSON ({same:true} if nothing changed)
+// GET ?desk=CODE&csv=1             -> CSV of that desk's latest audit (Excel: Data > From Web)
+function deskGet_(p) {
+  if (!DESK_RE.test(p.desk)) return out({ ok: false, error: 'bad desk code' });
+  const cache = CacheService.getScriptCache();
+  let v = cache.get('v_' + p.desk);
+  if (!v) { v = String(Date.now()); cache.put('v_' + p.desk, v, 21600); }
+  if (p.v && p.v === v && !p.csv) return out({ ok: true, same: true, v: v });
+  const tabs = deskTabs_(p.desk);
+  const rowsOf = function (sh) { return sh.getDataRange().getDisplayValues().map(function (r) { return r.slice(0, C.BY); }); };
+  if (p.csv) {
+    const v2 = tabs.length ? rowsOf(tabs[0]) : [HEAD.slice(0, C.BY)];
+    return ContentService.createTextOutput(v2.map(function (r) { return r.map(function (c) { return /[",\n]/.test(c) ? '"' + c.replace(/"/g, '""') + '"' : c; }).join(','); }).join('\r\n')).setMimeType(ContentService.MimeType.CSV);
+  }
+  return out({ ok: true, v: v, tabs: tabs.map(function (sh) { return { name: sh.getName().replace(' #' + p.desk, ''), rows: rowsOf(sh) }; }) });
+}
+function deskTabs_(desk) {
+  const ix = indexSheet_(), ss = SpreadsheetApp.getActive(), tag = ' #' + desk + ' ·';
+  if (ix.getLastRow() < 2) return [];
+  const seen = {}, res = [];
+  ix.getRange(2, 1, ix.getLastRow() - 1, 3).getValues()
+    .filter(function (r) { return String(r[1]).indexOf(tag) >= 0; })
+    .sort(function (a, b) { return b[2] - a[2]; })
+    .forEach(function (r) { if (!seen[r[1]]) { seen[r[1]] = 1; const sh = ss.getSheetByName(r[1]); if (sh) res.push(sh); } });
+  return res;
 }
 
 function out(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
@@ -73,8 +112,20 @@ function tabFor_(audit) {
   sh.setColumnWidth(C.FULL, 470); sh.setColumnWidth(C.SNO, 50); sh.setColumnWidth(C.TIME, 150);
   sh.getRange('A:K').setNumberFormat('@');           // keep serials / GTINs as text
   sh.hideColumns(C.DEV);
+  if (sh.getMaxColumns() > HEAD.length) sh.deleteColumns(HEAD.length + 1, sh.getMaxColumns() - HEAD.length);   // keep the file small
   ix.appendRow([audit.id, want, new Date()]);
+  cleanupOldDesks_(ix);
   return sh;
+}
+// Desk-code tabs untouched for 30 days are removed, so the sheet does not fill up
+function cleanupOldDesks_(ix) {
+  const ss = SpreadsheetApp.getActive(), cutoff = Date.now() - 30 * 864e5;
+  const v = ix.getRange(1, 1, ix.getLastRow(), 3).getValues();
+  const latest = {};
+  for (let i = 1; i < v.length; i++) if (String(v[i][1]).indexOf(' #') >= 0) latest[v[i][1]] = Math.max(latest[v[i][1]] || 0, new Date(v[i][2]).getTime());
+  Object.keys(latest).forEach(function (name) {
+    if (latest[name] < cutoff) { const sh = ss.getSheetByName(name); if (sh && ss.getSheets().length > 1) ss.deleteSheet(sh); }
+  });
 }
 function renameIndex_(ix, from, to) {
   const v = ix.getRange(1, 2, ix.getLastRow(), 1).getValues();
