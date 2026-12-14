@@ -97,6 +97,8 @@ function renumber_(sh) {
   const n = sh.getLastRow() - 1;
   if (n > 0) sh.getRange(2, 1, n, 1).setValues(Array.from({ length: n }, function (_, i) { return [String(i + 1)]; }));
 }
+// write a row as plain text, so "+23.0D" and GTINs with a leading 0 are kept exactly
+function putRow_(sh, at, vals) { sh.getRange(at, 1, 1, vals.length).setNumberFormat('@').setValues([vals]); }
 function rowValues_(sno, r, op) {
   return [String(sno), r.full || '', r.sn || '', r.power || '', r.exp || '', r.status || 'OK', r.lot || '', r.gtin || '',
     Utilities.formatDate(new Date(r.t || Date.now()), Session.getScriptTimeZone(), 'dd-MM-yyyy HH:mm:ss'), op.by || '', op.dev || ''];
@@ -113,14 +115,14 @@ function applyOp(op) {
       return { ok: true, dup: true, sno: Number(ex[0]), by: ex[C.BY - 1] || 'another phone' };
     }
     const sno = sh.getLastRow();   // header is row 1
-    sh.appendRow(rowValues_(sno, r, op));
+    putRow_(sh, sno + 1, rowValues_(sno, r, op));
     return { ok: true, sno: sno };
   }
   if (op.type === 'update') {
     const at = findRow_(sh, op.oldKey || key);
-    if (at < 0) { const sno = sh.getLastRow(); sh.appendRow(rowValues_(sno, r, op)); return { ok: true, sno: sno }; }
+    if (at < 0) { const sno = sh.getLastRow(); putRow_(sh, sno + 1, rowValues_(sno, r, op)); return { ok: true, sno: sno }; }
     const sno = sh.getRange(at, 1).getValue();
-    sh.getRange(at, 1, 1, HEAD.length).setValues([rowValues_(sno, r, op)]);
+    putRow_(sh, at, rowValues_(sno, r, op));
     return { ok: true, sno: Number(sno) };
   }
   if (op.type === 'delete') {
