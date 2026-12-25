@@ -665,18 +665,26 @@
 
   // ---------- Bluetooth keyboard mode (APK only): phone acts like a Bluetooth barcode scanner ----------
   const KB = NP.BtKeyboard;
-  let kbState = {};
+  let kbState = {}, kbPending = 0;
+  const KB_SPEED = { fast: 20, normal: 40, safe: 70, vsafe: 120 };   // ms per character
+  const kbCharMs = () => KB_SPEED[prefs.kbSpeed] || KB_SPEED.normal;
+  function kbSend(text) {
+    kbPending++; kbBadge();
+    return KB.type({ text, enter: prefs.kbEnter !== false, charMs: kbCharMs() })
+      .finally(() => { kbPending = Math.max(0, kbPending - 1); kbBadge(); });
+  }
   const kbOn = () => !!(KB && prefs.kb && kbState.connected);
   function kbText(raw) { return String(raw || '').replace(/[\x00-\x1f\x7f]+/g, '').trim(); }   // exact code text; the invisible GS separator is not typed
   function kbTypeRow(raw) {
     if (!KB || !prefs.kb) return;
     if (!kbState.connected) { setTimeout(() => toastStatus('warn', 'NOT TYPED — PC NOT CONNECTED', kbText(raw), 'Tap ⌨ PC keyboard to reconnect. The box is still saved here.'), 50); return; }
-    KB.type({ text: kbText(raw), enter: prefs.kbEnter !== false }).catch((e) => toastStatus('warn', 'NOT TYPED ON PC', kbText(raw), e.message || String(e)));
+    kbSend(kbText(raw)).catch((e) => toastStatus('warn', 'NOT TYPED ON PC', kbText(raw), e.message || String(e)));
   }
   function kbBadge() {
     const b = $('kbBtn'); if (!b) return;
     b.hidden = !KB;
-    b.textContent = !prefs.kb ? '⌨ PC keyboard' : kbState.connected ? '⌨ PC ✓ ' + (kbState.hostName || '') : '⌨ PC: not connected';
+    b.textContent = !prefs.kb ? '⌨ PC keyboard' : !kbState.connected ? '⌨ PC: not connected' :
+      kbPending ? '⌨ Typing on PC… (' + kbPending + (kbPending > 1 ? ' scans' : ' scan') + ' left)' : '⌨ PC ✓ ' + (kbState.hostName || '');
     b.className = 'btn' + (prefs.kb ? (kbState.connected ? ' kbok' : ' kbwait') : '');
     if (!$('kbDlg').open) return;
     const on = !!prefs.kb;
@@ -689,6 +697,7 @@
     $('kbConnected').hidden = !kbState.connected; $('kbPair').hidden = !!kbState.connected;
     $('kbPhone').textContent = kbState.phoneName || 'this phone';
     $('kbEnter').checked = prefs.kbEnter !== false;
+    $('kbSpeed').value = prefs.kbSpeed || 'normal';
     const list = $('kbBonded'); list.innerHTML = '';
     (kbState.bonded || []).forEach((d) => {
       const b2 = document.createElement('button'); b2.type = 'button'; b2.className = 'btn sm';
@@ -713,7 +722,9 @@
     $('kbTurnOn').onclick = async () => { prefs.kb = true; savePrefs(); kbBadge(); await kbStart(); };
     $('kbTurnOff').onclick = async () => { prefs.kb = false; savePrefs(); try { await KB.disconnect(); } catch (e) {} kbBadge(); };
     $('kbVisible').onclick = async () => { try { await KB.discoverable(); } catch (e) { $('kbStatus').textContent = e.message || String(e); } };
-    $('kbTest').onclick = () => KB.type({ text: 'IOL Scanner test 123', enter: prefs.kbEnter !== false }).catch((e) => { $('kbStatus').textContent = e.message || String(e); });
+    // A fixed test line: if anything is missing or changed on the PC, choose a slower speed
+    $('kbTest').onclick = () => kbSend('IOL TEST 0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789 HC26F01501900 2030/06 END').catch((e) => { $('kbStatus').textContent = e.message || String(e); });
+    $('kbSpeed').onchange = () => { prefs.kbSpeed = $('kbSpeed').value; savePrefs(); };
     $('kbDisc').onclick = async () => { try { await KB.disconnect(); } catch (e) {} kbRefresh(); };
     $('kbEnter').onchange = () => { prefs.kbEnter = $('kbEnter').checked; savePrefs(); };
     (async () => {                      // reconnect to the last PC when the app opens

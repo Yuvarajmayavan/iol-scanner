@@ -191,6 +191,14 @@
         <div class="row"><button type="button" class="btn" id="kbTest">Type a test line</button><button type="button" class="btn" id="kbDisc">Disconnect</button></div>
       </div>
       <label class="switch"><input type="checkbox" id="kbEnter" checked> Press Enter after each code</label>
+      <label>Typing speed (slower = safer)</label>
+      <select id="kbSpeed" style="width:100%;background:#0e1512;border:1px solid var(--line);color:var(--text);border-radius:10px;padding:10px;font-size:16px">
+        <option value="fast">Fast — 0.8 s per scan</option>
+        <option value="normal">Normal — 1.6 s per scan (recommended)</option>
+        <option value="safe">Safe — 3 s per scan</option>
+        <option value="vsafe">Very safe — 5 s per scan</option>
+      </select>
+      <p class="help" style="padding:6px 0 0">Tap <b>Type a test line</b> with the cursor in Excel. The line must end with <b>END</b> and match exactly. If anything is missing, pick a slower speed.</p>
       <div class="row"><button type="button" class="btn danger" id="kbTurnOff">Turn off keyboard mode</button></div>
     </div>
     <div class="row"><button class="btn" value="close">Close</button></div>
@@ -279,9 +287,9 @@
   </form>
 </dialog>
 
-<script src="parser.js?v=13"></script>
-<script src="store.js?v=13"></script>
-<script src="xlsx.mini.min.js?v=13"></script>
-<script src="app.js?v=13"></script>
+<script src="parser.js?v=14"></script>
+<script src="store.js?v=14"></script>
+<script src="xlsx.mini.min.js?v=14"></script>
+<script src="app.js?v=14"></script>
 </body>
 </html>

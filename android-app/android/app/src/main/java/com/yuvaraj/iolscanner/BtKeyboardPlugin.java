@@ -5,6 +5,7 @@ import android.annotation.SuppressLint;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothHidDevice;
+import android.bluetooth.BluetoothHidDeviceAppQosSettings;
 import android.bluetooth.BluetoothHidDeviceAppSdpSettings;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
@@ -50,9 +51,13 @@ public class BtKeyboardPlugin extends Plugin {
         (byte) 0x05, (byte) 0x07, (byte) 0x19, (byte) 0x00, (byte) 0x29, (byte) 0x65, (byte) 0x81, (byte) 0x00,
         (byte) 0xC0
     };
-    // Slow enough that the PC never misses a key press or release (5 ms was too fast: stuck keys, dropped letters)
-    private static final int KEY_DELAY_MS = 12;
     private static final byte[] RELEASE_ALL = new byte[] { 0, 0, 0, 0, 0, 0, 0, 0 };
+    // L2CAP QoS for our key reports (device -> PC): asks the PC for a low-latency link.
+    // Without it some PCs keep the link slow and Android silently drops keys (lost letters, stuck keys).
+    private static final BluetoothHidDeviceAppQosSettings QOS_OUT = new BluetoothHidDeviceAppQosSettings(
+        BluetoothHidDeviceAppQosSettings.SERVICE_BEST_EFFORT, 2000, 20, 0, 11250, 11250);
+    private volatile long lastSendAt = 0, connectedAt = 0;
+    private boolean registeredOnce = false;
 
     private BluetoothHidDevice hid;
     private BluetoothDevice host;
@@ -145,31 +150,48 @@ public class BtKeyboardPlugin extends Plugin {
         if (!ok) { pendingStart = null; call.reject("This phone does not allow Bluetooth keyboard mode"); }
     }
 
+    private final BluetoothHidDevice.Callback hidCallback = new BluetoothHidDevice.Callback() {
+        @Override public void onAppStatusChanged(BluetoothDevice plugged, boolean reg) {
+            registered = reg;
+            if (reg && pendingStart != null) { pendingStart.resolve(statusObj()); pendingStart = null; }
+            if (reg) reconnectLast();
+            emit();
+        }
+        @Override public void onConnectionStateChanged(BluetoothDevice device, int state) {
+            if (state == BluetoothProfile.STATE_CONNECTED) {
+                host = device;
+                connectedAt = System.currentTimeMillis();
+                prefs().edit().putString("lastHost", device.getAddress()).apply();
+            } else if (state == BluetoothProfile.STATE_DISCONNECTED && host != null && host.equals(device)) {
+                host = null;
+            }
+            emit();
+        }
+    };
+
     private void register() {
-        BluetoothHidDeviceAppSdpSettings sdp = new BluetoothHidDeviceAppSdpSettings(
+        final BluetoothHidDeviceAppSdpSettings sdp = new BluetoothHidDeviceAppSdpSettings(
             "IOL Scanner", "IOL Scanner Keyboard", "IOL Scanner", BluetoothHidDevice.SUBCLASS1_KEYBOARD, DESCRIPTOR);
-        boolean ok = hid.registerApp(sdp, null, null, cbExec, new BluetoothHidDevice.Callback() {
-            @Override public void onAppStatusChanged(BluetoothDevice plugged, boolean reg) {
-                registered = reg;
-                if (pendingStart != null) {
-                    if (reg) pendingStart.resolve(statusObj());
-                    else pendingStart.reject("Could not start Bluetooth keyboard (another keyboard app may be using it)");
-                    pendingStart = null;
-                }
-                if (reg) reconnectLast();
-                emit();
+        final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+        final PluginCall waiting = pendingStart;
+        main.postDelayed(() -> {
+            if (pendingStart != null && pendingStart == waiting && !registered) {
+                pendingStart.reject("Could not start Bluetooth keyboard — turn Bluetooth off and on, then tap Start again");
+                pendingStart = null;
             }
-            @Override public void onConnectionStateChanged(BluetoothDevice device, int state) {
-                if (state == BluetoothProfile.STATE_CONNECTED) {
-                    host = device;
-                    prefs().edit().putString("lastHost", device.getAddress()).apply();
-                } else if (state == BluetoothProfile.STATE_DISCONNECTED && host != null && host.equals(device)) {
-                    host = null;
-                }
-                emit();
-            }
-        });
-        if (!ok && pendingStart != null) { pendingStart.reject("Could not start Bluetooth keyboard on this phone"); pendingStart = null; }
+        }, 8000);
+        // a registration left over from a previous run of the app blocks a new one: clear it first
+        final boolean first = !registeredOnce;
+        registeredOnce = true;
+        if (first) { try { hid.unregisterApp(); } catch (Exception ignored) {} }
+        final Runnable tryRegister = () -> {
+            boolean ok = hid != null && hid.registerApp(sdp, null, QOS_OUT, cbExec, hidCallback);
+            if (!ok) main.postDelayed(() -> {      // one retry: the old registration may still be closing
+                boolean ok2 = hid != null && hid.registerApp(sdp, null, QOS_OUT, cbExec, hidCallback);
+                if (!ok2 && pendingStart != null) { pendingStart.reject("Could not start Bluetooth keyboard on this phone"); pendingStart = null; }
+            }, 800);
+        };
+        if (first) main.postDelayed(tryRegister, 400); else tryRegister.run();
     }
 
     private void reconnectLast() {
@@ -212,38 +234,50 @@ public class BtKeyboardPlugin extends Plugin {
         } catch (Exception e) { call.reject("Could not make the phone visible: " + e.getMessage()); }
     }
 
+    /**
+     * Types text like a keyboard. charMs = time per character (press + release); higher = safer.
+     * Scans are queued and typed one after another, never mixed.
+     */
     @PluginMethod
     public void type(PluginCall call) {
         final String text = call.getString("text", "");
         final boolean enter = Boolean.TRUE.equals(call.getBoolean("enter", true));
+        final int charMs = Math.max(16, Math.min(250, call.getInt("charMs", 40)));
         if (hid == null || host == null) { call.reject("Not connected to a PC"); return; }
         final BluetoothDevice target = host;
         typer.execute(() -> {
             int skipped = 0;
+            final int half = charMs / 2;
             try {
-                send(target, RELEASE_ALL);              // clear anything left pressed
-                Thread.sleep(KEY_DELAY_MS);
+                long now = System.currentTimeMillis();
+                long sinceConnect = now - connectedAt;
+                if (sinceConnect < 1000) Thread.sleep(1000 - sinceConnect);   // PC needs a moment after connecting
+                if (System.currentTimeMillis() - lastSendAt > 1500) {          // link may be asleep: wake it first
+                    send(target, RELEASE_ALL); Thread.sleep(60);
+                    send(target, RELEASE_ALL); Thread.sleep(140);
+                } else {
+                    send(target, RELEASE_ALL); Thread.sleep(half);
+                }
                 for (int i = 0; i < text.length(); i++) {
                     int[] k = keyFor(text.charAt(i));
                     if (k == null) { skipped++; continue; }
-                    press(target, k[0], k[1]);
+                    press(target, k[0], k[1], half);
                 }
-                if (enter) press(target, 0, 0x28);      // Enter: next line in Excel
-                Thread.sleep(KEY_DELAY_MS);
-                send(target, RELEASE_ALL);              // never leave a key held down (that caused 0000…)
-                Thread.sleep(KEY_DELAY_MS);
-                send(target, RELEASE_ALL);
+                if (enter) { Thread.sleep(half); press(target, 0, 0x28, Math.max(half, 30)); }   // Enter: next row in Excel
+                for (int i = 0; i < 3; i++) { send(target, RELEASE_ALL); Thread.sleep(half); }  // no key may stay pressed
+                lastSendAt = System.currentTimeMillis();
                 JSObject r = new JSObject(); r.put("skipped", skipped);
                 call.resolve(r);
             } catch (Exception e) { call.reject("Typing failed: " + e.getMessage()); }
         });
     }
 
-    private void press(BluetoothDevice d, int mod, int key) throws Exception {
+    private void press(BluetoothDevice d, int mod, int key, int half) throws Exception {
         send(d, new byte[] { (byte) mod, 0, (byte) key, 0, 0, 0, 0, 0 });
-        Thread.sleep(KEY_DELAY_MS);
+        Thread.sleep(half);
         send(d, RELEASE_ALL);
-        Thread.sleep(KEY_DELAY_MS);
+        Thread.sleep(half);
+        lastSendAt = System.currentTimeMillis();
     }
 
     // Retry until Android accepts the report, so no press or release is lost
