@@ -50,7 +50,9 @@ public class BtKeyboardPlugin extends Plugin {
         (byte) 0x05, (byte) 0x07, (byte) 0x19, (byte) 0x00, (byte) 0x29, (byte) 0x65, (byte) 0x81, (byte) 0x00,
         (byte) 0xC0
     };
-    private static final int KEY_DELAY_MS = 5;
+    // Slow enough that the PC never misses a key press or release (5 ms was too fast: stuck keys, dropped letters)
+    private static final int KEY_DELAY_MS = 12;
+    private static final byte[] RELEASE_ALL = new byte[] { 0, 0, 0, 0, 0, 0, 0, 0 };
 
     private BluetoothHidDevice hid;
     private BluetoothDevice host;
@@ -192,7 +194,10 @@ public class BtKeyboardPlugin extends Plugin {
 
     @PluginMethod
     public void disconnect(PluginCall call) {
-        if (hid != null && host != null) { try { hid.disconnect(host); } catch (Exception ignored) {} }
+        if (hid != null && host != null) {
+            try { hid.sendReport(host, 1, RELEASE_ALL); } catch (Exception ignored) {}
+            try { hid.disconnect(host); } catch (Exception ignored) {}
+        }
         host = null; emit(); call.resolve(statusObj());
     }
 
@@ -216,23 +221,38 @@ public class BtKeyboardPlugin extends Plugin {
         typer.execute(() -> {
             int skipped = 0;
             try {
+                send(target, RELEASE_ALL);              // clear anything left pressed
+                Thread.sleep(KEY_DELAY_MS);
                 for (int i = 0; i < text.length(); i++) {
                     int[] k = keyFor(text.charAt(i));
                     if (k == null) { skipped++; continue; }
                     press(target, k[0], k[1]);
                 }
-                if (enter) press(target, 0, 0x28);
+                if (enter) press(target, 0, 0x28);      // Enter: next line in Excel
+                Thread.sleep(KEY_DELAY_MS);
+                send(target, RELEASE_ALL);              // never leave a key held down (that caused 0000…)
+                Thread.sleep(KEY_DELAY_MS);
+                send(target, RELEASE_ALL);
                 JSObject r = new JSObject(); r.put("skipped", skipped);
                 call.resolve(r);
             } catch (Exception e) { call.reject("Typing failed: " + e.getMessage()); }
         });
     }
 
-    private void press(BluetoothDevice d, int mod, int key) throws InterruptedException {
-        hid.sendReport(d, 1, new byte[] { (byte) mod, 0, (byte) key, 0, 0, 0, 0, 0 });
+    private void press(BluetoothDevice d, int mod, int key) throws Exception {
+        send(d, new byte[] { (byte) mod, 0, (byte) key, 0, 0, 0, 0, 0 });
         Thread.sleep(KEY_DELAY_MS);
-        hid.sendReport(d, 1, new byte[] { 0, 0, 0, 0, 0, 0, 0, 0 });
+        send(d, RELEASE_ALL);
         Thread.sleep(KEY_DELAY_MS);
+    }
+
+    // Retry until Android accepts the report, so no press or release is lost
+    private void send(BluetoothDevice d, byte[] report) throws Exception {
+        for (int t = 0; t < 10; t++) {
+            if (hid != null && hid.sendReport(d, 1, report)) return;
+            Thread.sleep(15);
+        }
+        throw new Exception("PC stopped accepting keys — reconnect");
     }
 
     // US keyboard layout: {modifier, key code}. 0x02 = left Shift.
