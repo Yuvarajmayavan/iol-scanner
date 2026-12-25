@@ -2,6 +2,9 @@
 (function () {
   'use strict';
   const P = window.IOLParser;
+  // Running inside the Android app (APK)?
+  const NATIVE = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+  const NP = NATIVE ? (window.Capacitor.Plugins || {}) : {};
   const $ = (id) => document.getElementById(id);
   const KEY = 'iolAudit.v1', HIST = 'iolAudit.history', PREF = 'iolAudit.prefs';
 
@@ -133,6 +136,7 @@
     if (r.gtin && gmap[r.gtin] != null) { r.power = gmap[r.gtin]; r.powerText = P.fmtPower(r.power); }
     const row = { id: rid(), full: P.fullContent(r.raw), sn: r.serial, power: r.power, powerText: r.powerText, exp: r.expiry, lot: r.lot, gtin: r.gtin, mfg: r.mfg, raw: r.raw, kind: r.kind, t: now };
     state.rows.push(row);
+    kbTypeRow(r.raw);
     addTimes.push(now); if (addTimes.length > 20) addTimes.shift();
     save(); render();
     announce(row, state.rows.length - 1, 'ADDED');
@@ -471,9 +475,20 @@
     return X.write(wb, { bookType: 'xlsx', type: 'array' });
   }
   const XMIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  function abToB64(buf) {
+    const u = new Uint8Array(buf); let s = '';
+    for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+    return btoa(s);
+  }
+  async function nativeShare(au) {
+    const name = fileName(au);
+    const w = await NP.Filesystem.writeFile({ path: name, data: abToB64(buildXlsx(au)), directory: 'CACHE' });
+    await NP.Share.share({ title: name, text: 'IOL stock audit — ' + (au.customer || '') + ' — ' + au.rows.length + ' boxes', files: [w.uri], dialogTitle: 'Save or send the Excel file' });
+  }
   function downloadAudit(au) {
     au = au || state;
     if (!au.rows.length) { alert('Nothing scanned yet.'); return; }
+    if (NATIVE && NP.Filesystem && NP.Share) { nativeShare(au).catch((e) => { if (!/cancel/i.test(String(e && e.message))) alert('Could not export: ' + (e.message || e)); }); return; }
     const blob = new Blob([buildXlsx(au)], { type: XMIME });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = fileName(au);
     document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
@@ -481,6 +496,7 @@
   async function shareAudit(au) {
     au = au || state;
     if (!au.rows.length) { alert('Nothing scanned yet.'); return; }
+    if (NATIVE && NP.Filesystem && NP.Share) { downloadAudit(au); return; }
     const file = new File([buildXlsx(au)], fileName(au), { type: XMIME });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
       try { await navigator.share({ files: [file], title: fileName(au), text: 'IOL stock audit — ' + (au.customer || '') + ' — ' + au.rows.length + ' boxes' }); } catch (e) {}
@@ -647,6 +663,66 @@
   syncBadge();
   setTimeout(() => { syncDiff(); syncFlush(); }, 800);
 
+  // ---------- Bluetooth keyboard mode (APK only): phone acts like a Bluetooth barcode scanner ----------
+  const KB = NP.BtKeyboard;
+  let kbState = {};
+  const kbOn = () => !!(KB && prefs.kb && kbState.connected);
+  function kbText(raw) { return String(raw || '').replace(/[\x00-\x1f\x7f]+/g, '').trim(); }   // exact code text; the invisible GS separator is not typed
+  function kbTypeRow(raw) {
+    if (!KB || !prefs.kb) return;
+    if (!kbState.connected) { setTimeout(() => toastStatus('warn', 'NOT TYPED — PC NOT CONNECTED', kbText(raw), 'Tap ⌨ PC keyboard to reconnect. The box is still saved here.'), 50); return; }
+    KB.type({ text: kbText(raw), enter: prefs.kbEnter !== false }).catch((e) => toastStatus('warn', 'NOT TYPED ON PC', kbText(raw), e.message || String(e)));
+  }
+  function kbBadge() {
+    const b = $('kbBtn'); if (!b) return;
+    b.hidden = !KB;
+    b.textContent = !prefs.kb ? '⌨ PC keyboard' : kbState.connected ? '⌨ PC ✓ ' + (kbState.hostName || '') : '⌨ PC: not connected';
+    b.className = 'btn' + (prefs.kb ? (kbState.connected ? ' kbok' : ' kbwait') : '');
+    if (!$('kbDlg').open) return;
+    const on = !!prefs.kb;
+    $('kbOff').hidden = on; $('kbOnBox').hidden = !on;
+    $('kbStatus').className = 'syncst ' + (!on ? '' : kbState.connected ? 'ok' : 'wait');
+    $('kbStatus').textContent = !on ? 'Keyboard mode is off.' :
+      !kbState.bluetoothOn ? 'Turn on Bluetooth on this phone.' :
+      !kbState.registered ? 'Starting…' :
+      kbState.connected ? '✓ Connected to ' + (kbState.hostName || 'PC') + '. Put the cursor in Excel / billing software and scan.' : 'Waiting for a PC — pair or connect below.';
+    $('kbConnected').hidden = !kbState.connected; $('kbPair').hidden = !!kbState.connected;
+    $('kbPhone').textContent = kbState.phoneName || 'this phone';
+    $('kbEnter').checked = prefs.kbEnter !== false;
+    const list = $('kbBonded'); list.innerHTML = '';
+    (kbState.bonded || []).forEach((d) => {
+      const b2 = document.createElement('button'); b2.type = 'button'; b2.className = 'btn sm';
+      b2.textContent = (d.address === kbState.lastHost ? '★ ' : '') + 'Connect to ' + d.name;
+      b2.onclick = async () => { $('kbStatus').textContent = 'Connecting to ' + d.name + '…'; try { await KB.connect({ address: d.address }); } catch (e) { $('kbStatus').textContent = e.message || String(e); } };
+      list.appendChild(b2);
+    });
+    if (!(kbState.bonded || []).length) list.innerHTML = '<div class="help" style="padding:0">No paired PCs yet.</div>';
+  }
+  async function kbRefresh() { if (!KB) return; try { kbState = await KB.status(); } catch (e) {} kbBadge(); }
+  async function kbStart() {
+    try { kbState = await KB.start(); } catch (e) { $('kbStatus').textContent = e.message || String(e); }
+    kbBadge();
+  }
+  if (KB) {
+    KB.addListener('state', (st) => {
+      const was = kbState.connected; kbState = st; kbBadge();
+      if (st.connected && !was) { fb('ok'); toastStatus('ok', '⌨ CONNECTED TO ' + (st.hostName || 'PC'), 'Bluetooth keyboard', 'Put the cursor in Excel and scan — each new box is typed there'); }
+      if (!st.connected && was && prefs.kb) toastStatus('warn', '⌨ PC DISCONNECTED', st.hostName || '', 'Scans are still saved on the phone. Tap ⌨ PC keyboard to reconnect.');
+    });
+    $('kbBtn').onclick = async () => { await kbRefresh(); $('kbDlg').showModal(); kbBadge(); };
+    $('kbTurnOn').onclick = async () => { prefs.kb = true; savePrefs(); kbBadge(); await kbStart(); };
+    $('kbTurnOff').onclick = async () => { prefs.kb = false; savePrefs(); try { await KB.disconnect(); } catch (e) {} kbBadge(); };
+    $('kbVisible').onclick = async () => { try { await KB.discoverable(); } catch (e) { $('kbStatus').textContent = e.message || String(e); } };
+    $('kbTest').onclick = () => KB.type({ text: 'IOL Scanner test 123', enter: prefs.kbEnter !== false }).catch((e) => { $('kbStatus').textContent = e.message || String(e); });
+    $('kbDisc').onclick = async () => { try { await KB.disconnect(); } catch (e) {} kbRefresh(); };
+    $('kbEnter').onchange = () => { prefs.kbEnter = $('kbEnter').checked; savePrefs(); };
+    (async () => {                      // reconnect to the last PC when the app opens
+      await kbRefresh();
+      if (prefs.kb && kbState.permission && kbState.bluetoothOn) kbStart();
+    })();
+  }
+  kbBadge();
+
   // ---------- misc buttons ----------
   $('undoBtn').onclick = () => {
     const r = state.rows[state.rows.length - 1]; if (!r) return;
@@ -796,10 +872,10 @@
   }
   document.addEventListener('visibilitychange', () => { if (document.hidden) flushLib(); });
   setTimeout(nextPowerAsk, 300);
-  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  if (!NATIVE && 'serviceWorker' in navigator && location.protocol === 'https:') {
     const hadCtrl = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => reg.update()).catch(() => {});
     navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadCtrl && !running) location.reload(); });
   }
-  window.__iol = { syncQ: () => syncQ, syncFlush, cropRect, detect: (x) => detector.detect(x), openLib, renderLib, flushLib, gmap: () => gmap, handleRaw, state: () => state, buildXlsx }; // for testing
+  window.__iol = { kbText, NATIVE, syncQ: () => syncQ, syncFlush, cropRect, detect: (x) => detector.detect(x), openLib, renderLib, flushLib, gmap: () => gmap, handleRaw, state: () => state, buildXlsx }; // for testing
 })();

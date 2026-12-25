@@ -23,6 +23,7 @@
   header input.needname::placeholder{color:#ffd27a;font-weight:700}
   @keyframes nn{to{box-shadow:0 0 0 4px rgba(255,176,32,.35)}}
   .hbtn{width:44px;height:44px;flex:none;border:0;border-radius:10px;background:#0f4a38;color:#fff;font-size:22px}
+  .btn.kbok{background:#14532d;color:#86efac}.btn.kbwait{background:#713f12;color:#fde68a}
   .hbtn.sync{width:auto;min-width:44px;padding:0 8px;font-size:15px;font-weight:700}
   .hbtn.sync.ok{background:#14532d;color:#86efac}.hbtn.sync.wait{background:#713f12;color:#fde68a}.hbtn.sync.err{background:#7f1d1d;color:#fecaca}.hbtn.sync.off{opacity:.55}
   .syncst{padding:10px;border-radius:10px;background:#0e1512;font-size:14px;margin-top:4px}
@@ -167,10 +168,34 @@
 </div>
 <div class="stats" id="stats"></div>
 <ul id="list"></ul>
-<div class="actions" style="grid-template-columns:1fr 1fr;padding-bottom:30px">
+<div class="actions" style="grid-template-columns:1fr 1fr;padding-bottom:8px">
   <button class="btn" id="soundBtn">🔊 Sound on</button>
   <button class="btn" id="newBtn">＋ New audit</button>
 </div>
+<div style="padding:0 12px 30px"><button class="btn" id="kbBtn" hidden style="width:100%">⌨ PC keyboard</button></div>
+
+<dialog id="kbDlg">
+  <form method="dialog">
+    <h3>⌨ Type scans into a PC</h3>
+    <p class="help" style="padding:0">Works like a Bluetooth barcode scanner: every new box is typed exactly as its code reads, wherever the cursor is on the PC (Excel, billing software), then Enter. Nothing to install on the PC.</p>
+    <div class="syncst" id="kbStatus"></div>
+    <div id="kbOff"><div class="row"><button type="button" class="btn primary" id="kbTurnOn">Turn on keyboard mode</button></div></div>
+    <div id="kbOnBox" hidden>
+      <div id="kbPair">
+        <p class="help" style="padding:10px 0 0"><b>First time with a PC:</b><br>1. Tap <b>Make phone visible</b>.<br>2. On the PC: <b>Settings → Bluetooth &amp; devices → Add device → Bluetooth</b> → choose <b id="kbPhone">this phone</b>.<br>3. Allow pairing on both. It connects as a keyboard.</p>
+        <div class="row"><button type="button" class="btn primary" id="kbVisible">Make phone visible</button></div>
+        <p class="help" style="padding:12px 0 4px"><b>Already paired:</b></p>
+        <div id="kbBonded" style="display:flex;flex-direction:column;gap:6px"></div>
+      </div>
+      <div id="kbConnected" hidden>
+        <div class="row"><button type="button" class="btn" id="kbTest">Type a test line</button><button type="button" class="btn" id="kbDisc">Disconnect</button></div>
+      </div>
+      <label class="switch"><input type="checkbox" id="kbEnter" checked> Press Enter after each code</label>
+      <div class="row"><button type="button" class="btn danger" id="kbTurnOff">Turn off keyboard mode</button></div>
+    </div>
+    <div class="row"><button class="btn" value="close">Close</button></div>
+  </form>
+</dialog>
 
 <dialog id="libDlg" class="full">
   <div class="dhead"><h3>Saved audits</h3><button class="btn" id="libClose">✕ Close</button></div>
@@ -254,9 +279,9 @@
   </form>
 </dialog>
 
-<script src="parser.js?v=11"></script>
-<script src="store.js?v=11"></script>
-<script src="xlsx.mini.min.js?v=11"></script>
-<script src="app.js?v=11"></script>
+<script src="parser.js?v=12"></script>
+<script src="store.js?v=12"></script>
+<script src="xlsx.mini.min.js?v=12"></script>
+<script src="app.js?v=12"></script>
 </body>
 </html>

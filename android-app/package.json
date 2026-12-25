@@ -1,0 +1,17 @@
+{
+  "name": "iol-scanner-android",
+  "version": "1.0.0",
+  "private": true,
+  "description": "IOL Stock Scanner as an Android app, with Bluetooth keyboard mode",
+  "scripts": {
+    "www": "node copy-www.js",
+    "sync": "node copy-www.js && npx cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/android": "8.7.2",
+    "@capacitor/cli": "8.7.2",
+    "@capacitor/core": "8.7.2",
+    "@capacitor/filesystem": "8.1.7",
+    "@capacitor/share": "8.0.4"
+  }
+}

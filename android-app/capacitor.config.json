@@ -1,0 +1,6 @@
+{
+  "appId": "com.yuvaraj.iolscanner",
+  "appName": "IOL Scanner",
+  "webDir": "www",
+  "android": { "allowMixedContent": false }
+}

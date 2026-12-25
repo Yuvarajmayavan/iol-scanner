@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">IOL Scanner</string>
+    <string name="title_activity_main">IOL Scanner</string>
+    <string name="package_name">com.yuvaraj.iolscanner</string>
+    <string name="custom_url_scheme">com.yuvaraj.iolscanner</string>
+</resources>
