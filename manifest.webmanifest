@@ -1,14 +1,17 @@
 {
-  "name": "IOL Stock Scanner",
+  "name": "IOL Scanner",
   "short_name": "IOL Scanner",
+  "description": "Scan IOL box labels for stock audits and send them to Excel or a PC.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#0e1512",
-  "theme_color": "#0b3d2e",
+  "background_color": "#EDF2EF",
+  "theme_color": "#0B6B53",
   "icons": [
-    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
-    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "logo.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
   ]
 }

@@ -1,5 +1,8 @@
-const CACHE = 'iol-scanner-v14';
-const FILES = ['./', 'index.html', 'app.js', 'parser.js', 'store.js', 'desk.html', 'qrcode.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png',
+const CACHE = 'iol-scanner-v15';
+const FILES = ['./', 'index.html', 'app.js', 'parser.js', 'store.js', 'desk.html', 'qrcode.js', 'manifest.webmanifest',
+  'logo.svg', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png',
+  'fonts/atkinson-next-400.woff2', 'fonts/atkinson-next-700.woff2', 'fonts/atkinson-mono-400.woff2', 'fonts/atkinson-mono-700.woff2',
+  'vendor/input-switch-polyfill.js', 'vendor/input-switch-polyfill.css', 'vendor/focusgroup-polyfill.mjs',
   'xlsx.mini.min.js', 'barcode-ponyfill.js', 'zxing_reader.wasm'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())); });

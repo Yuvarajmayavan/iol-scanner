@@ -1,10 +1,11 @@
-/* IOL Stock Scanner — continuous camera scanning like a handheld scanner */
+/* IOL Scanner: continuous camera scanning like a handheld scanner */
 (function () {
   'use strict';
   const P = window.IOLParser;
   // Running inside the Android app (APK)?
   const NATIVE = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
   const NP = NATIVE ? (window.Capacitor.Plugins || {}) : {};
+  const APP_VERSION = '1.3';
   const $ = (id) => document.getElementById(id);
   const KEY = 'iolAudit.v1', HIST = 'iolAudit.history', PREF = 'iolAudit.prefs';
 
@@ -29,16 +30,20 @@
   let libTimer = null;
   function flushLib() {
     clearTimeout(libTimer); libTimer = null;
-    if (hasLib) return IOLStore.put(state).catch(() => toastStatus('warn', 'COULD NOT SAVE TO LIBRARY', 'Export to Excel now', ''));
+    if (hasLib) return IOLStore.put(state).catch(() => card('warn', 'Could not save to the audit library', { note: 'Download the Excel file now to keep this audit.' }));
     return Promise.resolve();
   }
   function save() {
     state.updated = Date.now();
-    try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { toastStatus('warn', 'STORAGE FULL', 'Export now — phone storage could not save', ''); }
+    try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { card('warn', 'Phone storage is full', { note: 'Download the Excel file now. New scans may not be saved.' }); }
     clearTimeout(libTimer); libTimer = setTimeout(flushLib, 400);
     if (window.__syncSoon) window.__syncSoon();
   }
   function savePrefs() { try { localStorage.setItem(PREF, JSON.stringify(prefs)); } catch (e) {} }
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const codeHtml = (s) => esc(s).replace(/\((\d{2,4})\)/g, '<wbr>($1)');   // long codes wrap only before (01), (17), (21)...
+  const icon = (id) => '<svg class="i" aria-hidden="true"><use href="#i-' + id + '"/></svg>';
+  const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
 
   // ---------- feedback ----------
   let actx = null;
@@ -58,25 +63,64 @@
     else if (kind === 'warn') { tone(2700, 80); tone(1400, 160, 0.14); vib([60, 60, 120]); }
     else { tone(420, 180); tone(420, 180, 0.26); vib([200, 80, 200]); }
   }
-  function toastStatus(cls, status, big, sub) {
-    const el = $('last'); el.className = cls;
-    el.innerHTML = '<div class="status"></div><div class="big"></div><div class="sub"></div>';
-    el.querySelector('.status').textContent = status;
-    el.querySelector('.big').textContent = big;
-    el.querySelector('.sub').textContent = sub;
+  // The result card on the Scan screen, laid out like the box label.
+  // cls: '' | 'ok' | 'warn' | 'dup' | 'idle'; o: { code, text, note, facts: row }
+  function card(cls, title, o) {
+    o = o || {};
+    const el = $('last'); el.className = 'label ' + (cls || '');
+    const ic = cls === 'ok' ? 'check' : cls === 'warn' ? 'alert' : cls === 'dup' ? 'x' : '';
+    el.innerHTML = '<p class="st">' + (ic ? icon(ic) : '') + '<span></span></p><div class="bd"><p class="facts"></p><p class="code"></p><p class="txt"></p><p class="note"></p></div>';
+    el.querySelector('.st span').textContent = title;
+    if (o.facts) el.querySelector('.facts').innerHTML = factsHtml(o.facts, 'pow');
+    el.querySelector('.code').innerHTML = codeHtml(o.code || '');
+    el.querySelector('.txt').textContent = o.text || '';
+    el.querySelector('.note').textContent = o.note || '';
   }
+  function factsHtml(r, powCls) {
+    const out = [];
+    if (r.powerText) out.push(powCls === 'pow' ? '<span class="pow">' + esc(P.fmtPower(r.power).replace(/D$/, ' D')) + '</span>' : '<b>' + esc(r.powerText) + '</b>');
+    if (r.exp) out.push('<span class="exp">' + icon('exp') + '<span class="vh">Expiry </span>' + esc(r.exp) + '</span>');
+    return out.join('');
+  }
+  let snackT = null;
+  function snack(msg, ms) {
+    const s = $('snack'); s.textContent = msg;
+    if (s.showPopover) { try { if (!s.matches(':popover-open')) s.showPopover(); } catch (e) {} } else s.hidden = false;
+    clearTimeout(snackT);
+    snackT = setTimeout(() => { if (s.hidePopover) { try { s.hidePopover(); } catch (e) {} } else s.hidden = true; }, ms || 3200);
+  }
+  if (!$('snack').showPopover) $('snack').hidden = true;
+  // Confirmation sheet; resolves true when the user picks the action
+  function ask(title, body, okLabel, danger) {
+    return new Promise((res) => {
+      const d = $('confirmDlg');
+      $('cTitle').textContent = title; $('cBody').textContent = body || '';
+      $('cOk').textContent = okLabel || 'OK'; $('cOk').className = 'btn ' + (danger ? 'danger' : 'primary');
+      d.returnValue = '';
+      d.addEventListener('close', () => { const ok = d.returnValue === 'ok'; d.returnValue = ''; res(ok); }, { once: true });
+      d.showModal();
+    });
+  }
+  // Enter in a sheet's text field picks its main button (not the first button, which is Skip or Delete)
+  document.querySelectorAll('dialog form').forEach((f) => f.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.target.tagName !== 'INPUT') return;
+    e.preventDefault();
+    const p = f.querySelector('.btn.primary');
+    if (p && f.requestSubmit) f.requestSubmit(p);
+  }));
 
   // ---------- rows ----------
-  const content = (r) => [r.sn, r.powerText, r.exp].filter(Boolean).join(', ');
   const fullOf = (r) => r.full || P.fullContent(r.raw);
   const incomplete = (r) => !r.powerText || !r.exp;
-  function flagsOf(r) {
+  function flagsOf(r) {                                     // codes kept as is: they go into Excel and the PC sheet
     const f = [], st = P.expiryStatus(r.exp);
     if (st === 'expired') f.push('EXPIRED'); else if (st === 'short') f.push('SHORT EXPIRY');
     if (r.kind === 'udi' && !r.sn) f.push('NO SERIAL');
     else if (r.kind === 'udi' && !r.powerText) f.push('NO POWER');
     return f;
   }
+  const FLAG_WORDS = { 'EXPIRED': 'expired', 'SHORT EXPIRY': 'expires within 6 months', 'NO SERIAL': 'no serial number', 'NO POWER': 'power missing' };
+  const FLAG_TAGS = { 'EXPIRED': ['t-exp', 'Expired'], 'SHORT EXPIRY': ['t-short', '6 months or less'], 'NO SERIAL': ['t-inc', 'No serial'], 'NO POWER': ['t-inc', 'No power'] };
 
   let lastUnknownAt = 0;
   const seen = new Map();   // code -> last time the camera saw it (a code still in view is not re-added)
@@ -97,7 +141,7 @@
     const r = P.parse(raw);
     if (r.kind === 'bad') {                                           // failed check digit / date: a misread
       if (source === 'camera') { seen.delete(raw); return; }          // ignore, next frame will read it right
-      fb('dup'); toastStatus('dup', 'INVALID CODE — CHECK DIGIT FAILED', raw.slice(0, 60), 'Not added. Rescan or type the serial.');
+      fb('dup'); card('dup', 'Code not valid', { code: raw.slice(0, 60), note: 'Its check digit is wrong, so it was not added. Scan again or type the serial number.' });
       return;
     }
 
@@ -125,12 +169,12 @@
       const ex = state.rows[idx];
       if (r.kind === 'udi' && ex.kind !== 'udi' && incomplete(ex)) {                       // upgrade serial-only row
         Object.assign(ex, { full: P.fullContent(r.raw), power: r.power, powerText: r.powerText, exp: r.expiry, lot: r.lot, gtin: r.gtin, mfg: r.mfg, raw: r.raw, kind: 'udi' });
-        save(); render(); announce(ex, idx, 'UPDATED');
+        save(); render(); announce(ex, idx, 'Updated');
         return;
       }
       if (now - ex.t < 6000 && source !== 'manual') return;          // second code of the same box
       fb('dup');
-      toastStatus('dup', 'DUPLICATE — ALREADY SCANNED AS #' + (idx + 1), fullOf(ex), 'Not added again. Keep this box aside.');
+      card('dup', 'Already scanned as #' + (idx + 1), { facts: ex, code: fullOf(ex), note: 'Not added again. Keep this box aside.' });
       return;
     }
     if (r.gtin && gmap[r.gtin] != null) { r.power = gmap[r.gtin]; r.powerText = P.fmtPower(r.power); }
@@ -139,8 +183,8 @@
     kbTypeRow(r.raw);
     addTimes.push(now); if (addTimes.length > 20) addTimes.shift();
     save(); render();
-    announce(row, state.rows.length - 1, 'ADDED');
-    if (syncOn() && !state.customer) toastStatus('warn', '#' + state.rows.length + ' ADDED · TYPE CUSTOMER NAME TO SEND TO PC', fullOf(row), 'Scans wait on the phone until the customer name is typed at the top');
+    announce(row, state.rows.length - 1, 'Added');
+    if (syncOn() && !state.customer) card('warn', 'Added #' + state.rows.length + '. Type the customer name to send it to the PC', { facts: row, code: fullOf(row), note: 'Scans wait on this phone until the customer name is typed at the top.' });
     showRate();
     nextPowerAsk();
   }
@@ -149,23 +193,24 @@
   const skipped = new Set();
   let askRow = null;
   function nextPowerAsk() {
-    if (askRow || $('editDlg').open) return;
+    if (askRow || document.querySelector('dialog[open]')) return;
     const r = state.rows.find((x) => x.kind === 'udi' && x.gtin && gmap[x.gtin] == null && !skipped.has(x.gtin));
     if (!r) return;
     askRow = r; paused = true;
-    $('pSn').textContent = 'SN ' + (r.sn || '—') + ' · LOT ' + (r.lot || '—') + ' · Exp ' + (r.exp || '—');
-    $('pGtin').textContent = 'Lens type code (UDI-DI): ' + r.gtin;
+    $('pSn').textContent = 'Serial ' + (r.sn || 'not read') + ', LOT ' + (r.lot || 'not read') + ', expiry ' + (r.exp || 'not read');
+    $('pGtin').textContent = 'Lens type code (UDI-DI) ' + r.gtin;
     $('pPow').value = r.powerText ? r.powerText.replace('D', '') : '';
     $('powDlg').showModal();
     setTimeout(() => { $('pPow').focus(); $('pPow').select(); }, 50);
   }
   $('powDlg').addEventListener('close', () => {
+    const v = $('powDlg').returnValue; $('powDlg').returnValue = '';
     const r = askRow; askRow = null;
     if (r) {
       const pm = $('pPow').value.replace(/\s/g, '').match(/^([+-]?\d{1,2}(?:\.\d{1,2})?)/);
-      if ($('powDlg').returnValue === 'save' && pm) {
+      if (v === 'save' && pm) {
         gmap[r.gtin] = parseFloat(pm[1]); saveGmap(); applyGmap(r.gtin); save(); render();
-        toastStatus('ok', 'POWER SAVED FOR THIS LENS TYPE', P.fmtPower(gmap[r.gtin]), 'Every box with code ' + r.gtin + ' now gets this power automatically');
+        card('ok', 'Power saved for this lens type', { facts: { power: gmap[r.gtin], powerText: P.fmtPower(gmap[r.gtin]) }, note: 'Every box with lens code ' + r.gtin + ' now gets this power automatically.' });
       } else skipped.add(r.gtin);
     }
     paused = false; holdUntil = Date.now() + 800;
@@ -176,17 +221,59 @@
     const f = flagsOf(row);
     const cls = f.length ? 'warn' : 'ok';
     fb(cls);
-    let note = [row.powerText, row.exp ? 'Exp ' + row.exp : ''].filter(Boolean).join(' · ');
-    if (f.includes('NO POWER')) note = 'Power is not in this code — tap ✎ and type it once for this lens type';
-    toastStatus(cls, '#' + (idx + 1) + ' ' + verb + (f.length ? ' · ' + f.join(' · ') : ' ✓'), fullOf(row), note);
+    card(cls, verb + ' #' + (idx + 1) + (f.length ? ', ' + f.map((x) => FLAG_WORDS[x]).join(', ') : ''), {
+      facts: row, code: fullOf(row),
+      note: f.includes('NO POWER') ? 'This code does not carry the power. Open Boxes, tap Edit and type it once for this lens type.' : '',
+    });
   }
 
-  // ---------- render ----------
+  // ---------- screens: Scan, Boxes, Audits, PC ----------
+  const VIEWS = ['scan', 'boxes', 'audits', 'pc'];
+  let view = 'scan';
+  function show(v) {
+    if (!VIEWS.includes(v)) v = 'scan';
+    if (v === view) return;
+    view = v;
+    VIEWS.forEach((k) => { $('v-' + k).hidden = k !== v; });
+    document.querySelectorAll('.nav a[data-v]').forEach((a) => { if (a.dataset.v === v) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+    window.scrollTo(0, 0);
+    if (v === 'boxes') render();
+    if (v === 'audits') openLib();
+    if (v === 'pc') fillPc();
+    syncCam();
+  }
+  // Android back from another screen returns to Scan; back on Scan leaves the app
+  function go(v) {
+    if (v === view) { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    if (v === 'scan') {
+      if (history.state && history.state.iolView) { history.back(); return; }
+      history.replaceState(null, '', location.pathname + location.search); show('scan'); return;
+    }
+    if (view === 'scan') history.pushState({ iolView: v }, '', '#' + v);
+    else history.replaceState({ iolView: v }, '', '#' + v);
+    show(v);
+  }
+  window.addEventListener('popstate', () => show((history.state && history.state.iolView) || 'scan'));
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest('a[data-v]');
+    if (!a) return;
+    e.preventDefault(); go(a.dataset.v);
+  });
+  if (location.hash) history.replaceState(null, '', location.pathname + location.search);   // always open on Scan
+
+  // ---------- Boxes list ----------
   let filter = 'all';
+  function fmtDate(t) { return new Date(t).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }); }
   function render() {
     const rows = state.rows;
     $('total').textContent = rows.length;
-    $('auditName').textContent = '📁 ' + (state.customer || 'Untitled audit') + '  ›  all audits';
+    $('totalLbl').textContent = rows.length === 1 ? 'box' : 'boxes';
+    $('countBtn').setAttribute('aria-label', plural(rows.length, 'box', 'boxes') + ' scanned. Show the list.');
+    $('auditName').textContent = state.customer || 'Untitled audit';
+    $('boxCount').textContent = plural(rows.length, 'box', 'boxes');
+    $('boxDate').textContent = 'Started ' + fmtDate(state.started || Date.now());
+    linkUI();
+    if (view !== 'boxes') return;                                     // the long list is drawn only when it is on screen
     const ul = $('list'); ul.innerHTML = '';
     const frag = document.createDocumentFragment();
     let nExp = 0, nShort = 0, nInc = 0, shown = 0;
@@ -201,39 +288,41 @@
       if (q && ![r.sn, r.powerText, r.exp, r.lot, fullOf(r)].join(' ').toLowerCase().replace(/\+/g, '').includes(q)) continue;
       shown++;
       const li = document.createElement('li');
-      const tags = f.map((x) => '<span class="tag ' + (x === 'EXPIRED' ? 't-exp' : x === 'SHORT EXPIRY' ? 't-short' : 't-inc') + '">' + x + '</span>').join('');
-      li.innerHTML = '<div class="n">' + (i + 1) + '</div><div><div class="sn"></div><div class="meta"></div></div><button class="edit" aria-label="Edit">✎</button>';
-      li.querySelector('.sn').textContent = fullOf(r);
-      li.querySelector('.meta').innerHTML = esc([r.powerText, r.exp ? 'Exp ' + r.exp : ''].filter(Boolean).join(' · ')) + tags;
+      const tags = f.map((x) => '<span class="tag ' + FLAG_TAGS[x][0] + '">' + FLAG_TAGS[x][1] + '</span>').join('');
+      li.innerHTML = '<span class="n">' + (i + 1) + '</span><div><p class="code"></p><p class="facts">' + factsHtml(r) + tags + '</p></div>' +
+        '<button type="button" class="edit" aria-label="Edit box ' + (i + 1) + '">' + icon('edit') + '</button>';
+      li.querySelector('.code').innerHTML = codeHtml(fullOf(r));
       li.querySelector('.edit').onclick = () => openEdit(i);
       frag.appendChild(li);
     }
     ul.appendChild(frag);
-    if (!shown) ul.innerHTML = '<li class="empty" style="display:block">' + (rows.length ? 'No boxes match this search / filter' : 'No boxes scanned yet') + '</li>';
-    const chip = (f, cls, label) => '<button class="chip ' + cls + (filter === f ? ' sel' : '') + '" data-f="' + f + '">' + label + '</button>';
+    if (!shown) ul.innerHTML = '<li class="empty">' + (rows.length ? 'No boxes match this search or filter.' : 'No boxes yet. Open Scan and point the camera at a box label.') + '</li>';
+    const chip = (f, cls, label) => '<button type="button" class="chip ' + cls + '" data-f="' + f + '" aria-pressed="' + (filter === f) + '">' + label + '</button>';
     const chips = [chip('all', '', 'All ' + rows.length)];
     if (nExp || filter === 'exp') chips.push(chip('exp', 'bad', 'Expired ' + nExp));
-    if (nShort || filter === 'short') chips.push(chip('short', 'warn', '≤6 months ' + nShort));
+    if (nShort || filter === 'short') chips.push(chip('short', 'warn', '6 months or less ' + nShort));
     if (nInc || filter === 'inc') chips.push(chip('inc', '', 'No power ' + nInc));
     $('stats').innerHTML = chips.join('');
     $('stats').querySelectorAll('button').forEach((b) => { b.onclick = () => { filter = b.dataset.f; render(); }; });
   }
-  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
   // ---------- edit ----------
   let editIdx = -1;
   function openEdit(i) {
     editIdx = i; const r = state.rows[i];
-    $('editTitle').textContent = 'Edit #' + (i + 1);
+    $('editTitle').textContent = 'Edit box #' + (i + 1);
     $('eSn').value = r.sn || ''; $('ePow').value = r.powerText || ''; $('eExp').value = r.exp || '';
     $('eRaw').textContent = r.raw ? 'Code: ' + r.raw.replace(/\x1d/g, '<GS>') : '';
     $('editDlg').showModal();
   }
-  $('editDlg').addEventListener('close', () => {
-    const v = $('editDlg').returnValue, r = state.rows[editIdx];
+  $('editDlg').addEventListener('close', async () => {
+    const v = $('editDlg').returnValue; $('editDlg').returnValue = '';
+    const i = editIdx, r = state.rows[i];
     if (!r) return;
     if (v === 'delete') {
-      if (confirm('Delete #' + (editIdx + 1) + ' (' + (r.sn || r.raw) + ')?')) { state.rows.splice(editIdx, 1); save(); render(); }
+      if (await ask('Delete box #' + (i + 1) + '?', (r.sn ? 'Serial ' + r.sn : fullOf(r)) + ' will be removed from this audit.', 'Delete', true) && state.rows[i] === r) {
+        state.rows.splice(i, 1); save(); render(); snack('Box #' + (i + 1) + ' deleted');
+      }
     } else if (v === 'save') {
       r.sn = $('eSn').value.trim();
       const pm = $('ePow').value.replace(/\s/g, '').match(/^([+-]?\d{1,2}(?:\.\d{1,2})?)/);
@@ -242,20 +331,22 @@
       const em = $('eExp').value.trim().match(/^(20\d{2})\s*[\/.-]\s*(\d{1,2})$/) || null;
       const em2 = em ? null : $('eExp').value.trim().match(/^(\d{1,2})\s*[\/.-]\s*(20\d{2})$/);
       r.exp = em ? em[1] + '/' + em[2].padStart(2, '0') : em2 ? em2[2] + '/' + em2[1].padStart(2, '0') : $('eExp').value.trim();
-      save(); render();
+      save(); render(); snack('Box #' + (i + 1) + ' saved');
     }
   });
 
   function showRate() {
     const recent = addTimes.filter((t) => Date.now() - t < 60000);
-    const base = (detector && detector._native ? 'Fast mode' : 'Compatible mode') + (detMs ? ' · ' + Math.round(detMs) + ' ms' : '');
-    if (recent.length < 3) { $('engine').textContent = base + (prefs.multi ? ' · multi-box' : ''); return; }
-    const per = Math.round((recent.length - 1) / ((recent[recent.length - 1] - recent[0]) / 60000));
-    $('engine').textContent = base + (prefs.multi ? ' · multi-box' : '') + ' · ' + per + '/min';
+    const parts = [detector && detector._native ? 'Fast mode' : 'Compatible mode'];
+    if (detMs) parts.push(Math.round(detMs) + ' ms');
+    if (prefs.multi) parts.push('multi-box');
+    if (recent.length >= 3) parts.push(Math.round((recent.length - 1) / ((recent[recent.length - 1] - recent[0]) / 60000)) + ' per min');
+    $('engine').textContent = parts.join(', ');
   }
 
   // ---------- camera ----------
-  let stream = null, track = null, detector = null, running = false, paused = false, holdUntil = 0, wakeLock = null;
+  let stream = null, track = null, detector = null, running = false, starting = false, paused = false, holdUntil = 0, wakeLock = null;
+  let wantCam = false;                     // the user started scanning; the camera runs while Scan is on screen
   const canvas = document.createElement('canvas');
   const cctx = canvas.getContext('2d', { willReadFrequently: true });
   const video = $('video');
@@ -285,7 +376,7 @@
       const d = await nativeDetector();
       if (d) {
         clearInterval(nativeRetry); detector = d; showRate();
-        toastStatus('ok', 'SWITCHED TO FAST MODE', '⚡', 'Phone\'s built-in reader is ready');
+        card('ok', 'Switched to fast mode', { text: 'The phone\'s built-in code reader is ready.' });
       }
     }, 6000);
   }
@@ -299,18 +390,28 @@
     $('engine').textContent = 'Compatible mode';
     return new api.BarcodeDetector({ formats: ['data_matrix', 'qr_code'] });
   }
+  function camMsg(text, btnLabel) {
+    const m = $('camMsg'); m.style.display = '';
+    m.querySelector('p').textContent = text;
+    $('startBtn').hidden = !btnLabel;
+    if (btnLabel) $('startBtn').lastChild.textContent = btnLabel;
+  }
 
   async function startCamera() {
+    if (starting || running) return;
+    starting = true; wantCam = true;
     audio();
-    $('camMsg').innerHTML = '<p>Starting camera…</p>';
+    camMsg('Starting the camera…');
     try {
       if (!detector) detector = await makeDetector();
       stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } } });
     } catch (e) {
-      $('camMsg').innerHTML = '<p>Camera not available: ' + esc(e.message || e.name) + '.<br>Allow camera for this site in Chrome (🔒 icon → Permissions), then tap Start. You can still type serials below.</p><button class="btn primary" id="startBtn2">▶ Try again</button>';
-      $('startBtn2').onclick = startCamera;
+      starting = false; wantCam = false;
+      camMsg('The camera did not start (' + (e.message || e.name) + '). Allow the camera for this app, then try again. You can still type codes below.', 'Try again');
       return;
     }
+    starting = false;
+    if (!camShouldRun()) { stream.getTracks().forEach((t) => t.stop()); stream = null; return; }   // left Scan while starting
     video.srcObject = stream;
     await video.play().catch(() => {});
     track = stream.getVideoTracks()[0];
@@ -325,9 +426,9 @@
       zi.oninput = () => { prefs.zoom = +zi.value; savePrefs(); track.applyConstraints({ advanced: [{ zoom: +zi.value }] }).catch(() => {}); };
     }
     if (adv.length) track.applyConstraints({ advanced: adv }).catch(() => {});
-    $('torchBtn').hidden = !caps.torch;
+    $('torchBtn').hidden = !caps.torch; torchOn = false; $('torchBtn').setAttribute('aria-pressed', 'false');
     $('camMsg').style.display = 'none';
-    running = true; paused = false; $('pauseBtn').textContent = '⏸';
+    running = true; setPaused(false);
     try { wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
     showRate();
     if (!looping) { looping = true; loop(); }
@@ -338,6 +439,11 @@
     if (stream) stream.getTracks().forEach((t) => t.stop());
     stream = null; track = null;
     if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+  }
+  const camShouldRun = () => wantCam && view === 'scan' && !document.hidden;
+  function syncCam() {
+    if (camShouldRun()) { if (!running && !starting) startCamera(); }
+    else if (running) stopCamera();
   }
 
   // Crop exactly the on-screen frame area from the video, so only the box you aim at is read
@@ -367,7 +473,7 @@
   }
   async function loop() {
     if (!running) { looping = false; return; }
-    if (!paused && !document.querySelector('dialog[open]') && Date.now() > holdUntil && video.readyState >= 2 && video.videoWidth) {
+    if (!paused && view === 'scan' && !document.querySelector('dialog[open]') && Date.now() > holdUntil && video.readyState >= 2 && video.videoWidth) {
       try {
         const g = await grab(cropRect());
         const t1 = performance.now();
@@ -403,39 +509,40 @@
     if (added) holdUntil = Date.now() + (prefs.multi ? 0 : 250);    // short trigger-release after each box
     if (added > 1) {
       const fresh = state.rows.slice(before), warn = fresh.filter((r) => flagsOf(r).length);
-      toastStatus(warn.length ? 'warn' : 'ok', '+' + added + ' BOXES ADDED (#' + (before + 1) + '–' + state.rows.length + ')' + (warn.length ? ' · ' + warn.length + ' NEED ATTENTION' : ' ✓'),
-        fresh.map((r) => r.sn).join(', '), warn.length ? warn.map((r) => r.sn + ': ' + flagsOf(r).join(', ')).join(' · ') : 'All read correctly');
+      card(warn.length ? 'warn' : 'ok', 'Added ' + added + ' boxes (#' + (before + 1) + ' to #' + state.rows.length + ')' + (warn.length ? ', ' + warn.length + ' need a look' : ''), {
+        code: fresh.map((r) => r.sn).join(', '),
+        note: warn.length ? warn.map((r) => r.sn + ': ' + flagsOf(r).map((x) => FLAG_WORDS[x]).join(', ')).join('. ') : 'All read correctly.',
+      });
     }
   }
 
   function applyMulti() {
-    $('multiBtn').classList.toggle('on', !!prefs.multi);
+    $('multiBtn').setAttribute('aria-pressed', String(!!prefs.multi));
     $('frame').classList.toggle('wide', !!prefs.multi);
     showRate();
   }
   $('multiBtn').onclick = () => {
     prefs.multi = !prefs.multi; savePrefs(); applyMulti();
-    toastStatus('', prefs.multi ? 'MULTI-BOX MODE ON' : 'SINGLE-BOX MODE', prefs.multi ? 'Every front-label code in the big frame is added' : 'Only the code nearest the centre is added',
-      prefs.multi ? 'Line up 2–4 boxes, labels facing you — each new box beeps' : 'Aim one label at a time');
+    card('', prefs.multi ? 'Multi-box mode is on' : 'Single-box mode', {
+      text: prefs.multi ? 'Every front-label code inside the big frame is added.' : 'Only the code nearest the centre is added.',
+      note: prefs.multi ? 'Line up 2 to 4 boxes with the labels facing you. Each new box beeps.' : 'Aim at one label at a time.',
+    });
   };
   applyMulti();
   $('startBtn').onclick = startCamera;
-  $('pauseBtn').onclick = () => {
-    if (!running) { startCamera(); return; }
-    paused = !paused; $('pauseBtn').textContent = paused ? '▶' : '⏸';
-    $('laser').style.display = paused ? 'none' : '';
-  };
+  function setPaused(p) {
+    paused = p;
+    $('pauseBtn').innerHTML = icon(p ? 'play' : 'pause') + '<span>' + (p ? 'Resume' : 'Pause') + '</span>';
+    $('laser').style.display = p ? 'none' : '';
+  }
+  $('pauseBtn').onclick = () => { if (!running) { startCamera(); return; } setPaused(!paused); };
   let torchOn = false;
   $('torchBtn').onclick = () => {
     if (!track) return; torchOn = !torchOn;
     track.applyConstraints({ advanced: [{ torch: torchOn }] }).catch(() => {});
-    $('torchBtn').classList.toggle('on', torchOn);
+    $('torchBtn').setAttribute('aria-pressed', String(torchOn));
   };
-  let wasRunning = false;
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) { wasRunning = running; if (running) stopCamera(); }
-    else if (wasRunning) { wasRunning = false; startCamera(); }
-  });
+  document.addEventListener('visibilitychange', syncCam);
 
   // ---------- manual / hardware scanner input ----------
   function submitManual() { const v = $('manual').value; $('manual').value = ''; handleRaw(v, 'manual'); }
@@ -483,27 +590,33 @@
   async function nativeShare(au) {
     const name = fileName(au);
     const w = await NP.Filesystem.writeFile({ path: name, data: abToB64(buildXlsx(au)), directory: 'CACHE' });
-    await NP.Share.share({ title: name, text: 'IOL stock audit — ' + (au.customer || '') + ' — ' + au.rows.length + ' boxes', files: [w.uri], dialogTitle: 'Save or send the Excel file' });
+    await NP.Share.share({ title: name, text: 'IOL stock audit, ' + (au.customer || 'customer') + ', ' + plural(au.rows.length, 'box', 'boxes'), files: [w.uri], dialogTitle: 'Save or send the Excel file' });
   }
   function downloadAudit(au) {
     au = au || state;
-    if (!au.rows.length) { alert('Nothing scanned yet.'); return; }
-    if (NATIVE && NP.Filesystem && NP.Share) { nativeShare(au).catch((e) => { if (!/cancel/i.test(String(e && e.message))) alert('Could not export: ' + (e.message || e)); }); return; }
+    if (!au.rows.length) { snack('Nothing scanned yet. Scan some boxes first.'); return; }
+    if (NATIVE && NP.Filesystem && NP.Share) { nativeShare(au).catch((e) => { if (!/cancel/i.test(String(e && e.message))) snack('Could not export: ' + (e.message || e), 6000); }); return; }
     const blob = new Blob([buildXlsx(au)], { type: XMIME });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = fileName(au);
     document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   }
   async function shareAudit(au) {
     au = au || state;
-    if (!au.rows.length) { alert('Nothing scanned yet.'); return; }
+    if (!au.rows.length) { snack('Nothing scanned yet. Scan some boxes first.'); return; }
     if (NATIVE && NP.Filesystem && NP.Share) { downloadAudit(au); return; }
     const file = new File([buildXlsx(au)], fileName(au), { type: XMIME });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      try { await navigator.share({ files: [file], title: fileName(au), text: 'IOL stock audit — ' + (au.customer || '') + ' — ' + au.rows.length + ' boxes' }); } catch (e) {}
+      try { await navigator.share({ files: [file], title: fileName(au), text: 'IOL stock audit, ' + (au.customer || 'customer') + ', ' + plural(au.rows.length, 'box', 'boxes') }); } catch (e) {}
     } else downloadAudit(au);
   }
   $('exportBtn').onclick = () => downloadAudit();
   $('shareBtn').onclick = () => shareAudit();
+  $('shareBtn2').onclick = () => shareAudit();
+  if (NATIVE) {                                         // in the app one button opens Android's save/send sheet
+    $('exportBtn').innerHTML = icon('share') + 'Save or send Excel';
+    $('shareBtn2').hidden = true;
+    $('exportBtn').parentElement.style.gridTemplateColumns = '1fr';
+  }
 
   // ---------- desktop sync (Google Sheet) ----------
   const SQ = 'iolAudit.syncQ';
@@ -523,7 +636,7 @@
   function syncDiff() {
     if (!syncOn()) return;
     // wait for the customer name (it names the desktop tab), and don't send a half-typed name
-    if (!state.customer || document.activeElement === $('customer')) { syncBadge(); return; }
+    if (!state.customer || document.activeElement === $('customer')) { linkUI(); return; }
     const dest = destOf(), did = destId(dest);
     if (state.syncDest !== did) { state.syncKeys = {}; state.syncDest = did; }   // new desk/sheet: send the whole audit there
     const keys = state.syncKeys || (state.syncKeys = {}), au = auditInfo(), seenIds = {};
@@ -540,14 +653,14 @@
     Object.keys(keys).forEach((id) => { if (!seenIds[id]) { syncQ.push({ dest, type: 'delete', rid: id, oldKey: keys[id].key, audit: au }); delete keys[id]; n++; } });
     if (n) {
       try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
-      saveQ(); syncBadge(); syncFlush();
+      saveQ(); linkUI(); syncFlush();
     }
   }
   window.__syncSoon = () => { clearTimeout(syncSoonT); syncSoonT = setTimeout(syncDiff, 250); };
 
   async function syncFlush() {
-    if (syncBusy || !syncOn() || !syncQ.length || navigator.onLine === false) { syncBadge(); return; }
-    syncBusy = true; syncBadge();
+    if (syncBusy || !syncOn() || !syncQ.length || navigator.onLine === false) { linkUI(); return; }
+    syncBusy = true; linkUI();
     const d0 = syncQ[0].dest || destOf(), id0 = destId(d0);
     let n = 0; while (n < syncQ.length && n < 40 && destId(syncQ[n].dest || d0) === id0) n++;
     const batch = syncQ.slice(0, n);
@@ -563,9 +676,9 @@
       syncErr = ''; syncLast = Date.now();
       (j.results || []).forEach((r, i) => { if (r && r.dup) dupFromDesktop(batch[i], r); });
     } catch (e) {
-      syncErr = e.message === 'wrong key' ? 'Wrong key — check desktop sync settings' : e.message === 'bad desk code' ? 'Bad desk code — scan the desk QR again' : 'Not sent yet (' + (navigator.onLine === false ? 'offline' : (e.message || 'network')) + ') — will retry';
+      syncErr = e.message === 'wrong key' ? 'Wrong key. Check the Google Sheet settings.' : e.message === 'bad desk code' ? 'Desk code not found. Scan the QR code on the PC again.' : 'Not sent yet (' + (navigator.onLine === false ? 'offline' : (e.message || 'network')) + '). Will retry.';
     }
-    syncBusy = false; syncBadge();
+    syncBusy = false; linkUI();
     if (syncQ.length && !syncErr) setTimeout(syncFlush, 50);
   }
   // Another phone already scanned this box into the same desktop sheet
@@ -576,72 +689,98 @@
     const row = state.rows.splice(i, 1)[0];
     if (state.syncKeys) delete state.syncKeys[op.rid];
     save(); render(); fb('dup');
-    toastStatus('dup', 'DUPLICATE — ' + (r.by || 'another phone') + ' ALREADY SCANNED IT (#' + r.sno + ' on desktop)', fullOf(row), 'Removed from this phone. Keep this box aside.');
+    card('dup', 'Already scanned by ' + (r.by || 'another phone') + ' (#' + r.sno + ' on the PC)', { facts: row, code: fullOf(row), note: 'Removed from this phone. Keep this box aside.' });
   }
   setInterval(() => { if (syncQ.length) syncFlush(); }, 5000);
   window.addEventListener('online', () => syncFlush());
 
-  function syncBadge() {
-    const b = $('syncBtn'); if (!b) return;
-    b.className = 'hbtn sync ' + (!syncOn() ? 'off' : syncErr ? 'err' : syncQ.length ? 'wait' : 'ok');
-    const needName = syncOn() && !state.customer && state.rows.length;
-    if (needName) b.className = 'hbtn sync wait';
-    $('customer').classList.toggle('needname', !!needName);
-    $('customer').placeholder = needName ? 'Type customer name to send ⬅' : 'Customer / hospital name';
-    b.textContent = !syncOn() ? '🖥' : needName ? '🖥 name?' : syncErr ? '🖥!' : syncQ.length ? '🖥' + syncQ.length : '🖥✓';
-    if ($('syncDlg').open) {
-      $('syncStatus').textContent = !syncOn() ? 'Desktop sync is off.' :
-        !state.customer ? (state.rows.length ? '⚠ ' + state.rows.length + ' scan(s) waiting — type the CUSTOMER NAME at the top to send them.' : '✓ Connected. Type the customer name at the top, then scan.') :
-        syncErr ? syncErr + (syncQ.length ? ' · ' + syncQ.length + ' waiting' : '') :
-        syncQ.length ? 'Sending ' + syncQ.length + '…' : '✓ All scans are on the desktop' + (syncLast ? ' (last sent ' + new Date(syncLast).toLocaleTimeString('en-IN') + ')' : '');
-      $('syncStatus').className = 'syncst ' + (!syncOn() ? '' : syncErr ? 'err' : syncQ.length ? 'wait' : 'ok');
+  // Status of the PC links: pills on the Scan screen, a dot on the PC tab, text on the PC screen
+  function linkUI() {
+    const needName = !!(syncOn() && !state.customer && state.rows.length);
+    $('customer').classList.toggle('needname', needName);
+    $('customer').placeholder = needName ? 'Type the customer name to send' : 'Hospital or clinic name';
+    const pills = [];
+    if (syncOn()) {
+      const where = prefs.desk ? 'PC desk ' + deskLabel(prefs.desk) : 'the Google Sheet';
+      pills.push(needName ? { st: 'wait', act: 'name', txt: plural(state.rows.length, 'scan waits', 'scans wait') + '. Type the customer name to send.' } :
+        syncErr ? { st: 'err', txt: 'Not sent to ' + where + ' yet. Will retry.' } :
+        syncQ.length ? { st: 'wait', txt: 'Sending ' + syncQ.length + ' to ' + where + '…' } :
+        { st: 'ok', txt: 'Sending scans to ' + where });
+      $('syncStatus').className = 'status ' + (needName || syncQ.length ? 'wait' : syncErr ? 'err' : 'ok');
+      $('syncStatus').textContent = needName ? plural(state.rows.length, 'scan is', 'scans are') + ' waiting. Type the customer name on the Scan screen to send them.' :
+        !state.customer ? 'Connected. Type the customer name on the Scan screen, then scan.' :
+        syncErr ? syncErr + (syncQ.length ? ' ' + syncQ.length + ' waiting.' : '') :
+        syncQ.length ? 'Sending ' + syncQ.length + '…' :
+        'All scans are on the PC.' + (syncLast ? ' Last sent at ' + new Date(syncLast).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' }) + '.' : '');
+    } else { $('syncStatus').className = 'status'; $('syncStatus').textContent = 'Not connected.'; }
+    if (KB && prefs.kb) {
+      const host = kbState.hostName || 'the PC';
+      pills.push(!kbState.connected ? { st: 'err', txt: 'PC keyboard not connected. Open PC to connect.' } :
+        kbPending ? { st: 'wait', txt: 'Typing on ' + host + ' (' + kbPending + ' left)…' } : { st: 'ok', txt: 'Typing each box into ' + host });
     }
+    const box = $('links'); box.innerHTML = '';
+    pills.forEach((p) => {
+      const el = document.createElement(p.act === 'name' ? 'button' : 'a');
+      el.className = 'pill ' + p.st;
+      if (p.act === 'name') { el.type = 'button'; el.onclick = () => $('customer').focus(); }
+      else { el.href = '#pc'; el.dataset.v = 'pc'; }
+      el.innerHTML = '<span class="dot" aria-hidden="true"></span><span></span>';
+      el.lastChild.textContent = p.txt;
+      box.appendChild(el);
+    });
+    const worst = pills.some((p) => p.st === 'err') ? 'err' : pills.some((p) => p.st === 'wait') ? 'wait' : pills.length ? 'ok' : '';
+    $('pcDot').hidden = !worst; $('pcDot').className = 'ndot ' + worst;
+    $('pcDotTxt').textContent = worst ? (worst === 'ok' ? ', connected' : worst === 'wait' ? ', waiting' : ', needs attention') : '';
   }
   function pairDesk(c) {
     const same = prefs.desk === c && prefs.syncOn !== false;
     prefs.desk = c; prefs.syncOn = true; savePrefs();
     fb('ok');
-    if (same) { toastStatus('ok', 'ALREADY CONNECTED TO DESK ' + deskLabel(c), '🖥', 'Scan boxes — they appear on the PC'); return; }
-    if (!prefs.syncName) { const nm = prompt('Connected to desk ' + deskLabel(c) + '.\nYour name (shown on the PC as "Scanned by"):', ''); if (nm) { prefs.syncName = nm.trim(); savePrefs(); } }
-    syncErr = ''; syncBadge();
-    toastStatus('ok', 'CONNECTED TO DESK ' + deskLabel(c), '🖥 ✓', state.customer ? 'Scan boxes — they appear on the PC in a few seconds' : 'Type the customer name at the top, then scan boxes');
-    if (!state.customer) $('customer').focus();
+    if (same) { card('ok', 'Already connected to desk ' + deskLabel(c), { text: 'Scan boxes and they appear on the PC.' }); return; }
+    syncErr = ''; linkUI(); fillPc();
+    card('ok', 'Connected to desk ' + deskLabel(c), { text: state.customer ? 'Scan boxes and they appear on the PC in a few seconds.' : 'Type the customer name at the top, then scan boxes.' });
+    if (!prefs.syncName) { $('nName').value = ''; if (!document.querySelector('dialog[open]')) $('nameDlg').showModal(); }
+    else if (!state.customer) $('customer').focus();
     setTimeout(() => { syncDiff(); syncFlush(); }, 300);
   }
-  function openSync() {
+  $('nameDlg').addEventListener('close', () => {
+    const v = $('nameDlg').returnValue; $('nameDlg').returnValue = '';
+    if (v === 'save' && $('nName').value.trim()) { prefs.syncName = $('nName').value.trim(); savePrefs(); $('myName').value = prefs.syncName; }
+    if (!state.customer) setTimeout(() => $('customer').focus(), 50);
+  });
+  function fillPc() {
     $('deskOn').hidden = !prefs.desk; $('deskOff').hidden = !!prefs.desk;
     if (prefs.desk) $('deskCode').textContent = deskLabel(prefs.desk);
-    $('sUrl').value = prefs.syncUrl || ''; $('sKey').value = prefs.syncKey || ''; $('sName').value = prefs.syncName || ''; $('sName2').value = prefs.syncName || '';
+    $('sUrl').value = prefs.syncUrl || ''; $('sKey').value = prefs.syncKey || ''; $('myName').value = prefs.syncName || '';
     $('sOn').checked = prefs.syncOn !== false;
     $('sExcel').value = prefs.syncUrl && prefs.syncKey ? prefs.syncUrl + '?k=' + encodeURIComponent(prefs.syncKey) + '&csv=latest' : '';
-    $('syncDlg').showModal(); syncBadge();
+    linkUI(); kbRefresh();
   }
-  $('syncBtn').onclick = () => { if (syncOn() && !state.customer && state.rows.length) { $('customer').focus(); toastStatus('warn', 'TYPE THE CUSTOMER NAME', state.rows.length + ' scan(s) waiting', 'They go to the PC as soon as you type it and tap outside'); return; } openSync(); };
-  $('deskDisc').onclick = () => { prefs.desk = ''; savePrefs(); openSync(); syncBadge(); };
-  $('sName2').addEventListener('change', () => { prefs.syncName = $('sName2').value.trim(); savePrefs(); });
+  $('deskDisc').onclick = () => { prefs.desk = ''; savePrefs(); fillPc(); snack('Disconnected from the PC desk'); };
+  $('myName').addEventListener('change', () => { prefs.syncName = $('myName').value.trim(); savePrefs(); });
   $('sSave').onclick = async () => {
     const url = $('sUrl').value.trim(), key = $('sKey').value.trim();
-    if (url && !/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) { $('syncStatus').textContent = 'Link must start with https://script.google.com/'; return; }
-    prefs.syncUrl = url; prefs.syncKey = key; prefs.syncName = $('sName2').value.trim(); prefs.syncOn = $('sOn').checked; savePrefs();
+    if (url && !/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) { $('syncStatus').className = 'status err'; $('syncStatus').textContent = 'The link must start with https://script.google.com/'; return; }
+    prefs.syncUrl = url; prefs.syncKey = key; prefs.syncName = $('myName').value.trim(); prefs.syncOn = $('sOn').checked; savePrefs();
     syncErr = '';
-    openSync();
-    if (!syncOn() || !url) { syncBadge(); syncFlush(); return; }   // no sheet link entered: nothing to test
-    $('syncStatus').textContent = 'Testing connection…';
+    fillPc();
+    if (!syncOn() || !url) { linkUI(); syncFlush(); return; }   // no sheet link entered: nothing to test
+    $('syncStatus').className = 'status wait'; $('syncStatus').textContent = 'Testing the connection…';
     try {
       const j = await (await fetch(url + '?k=' + encodeURIComponent(key), { redirect: 'follow' })).json();
       if (!j.ok) throw new Error('wrong key');
-      syncErr = ''; $('syncStatus').textContent = '✓ Connected to "' + j.sheet + '". Sending this audit…';
+      syncErr = ''; $('syncStatus').className = 'status ok'; $('syncStatus').textContent = 'Connected to "' + j.sheet + '". Sending this audit…';
       syncDiff(); syncFlush();
-    } catch (e) { syncErr = 'Could not connect: ' + (e.message === 'wrong key' ? 'wrong key' : 'check the link'); syncBadge(); }
+    } catch (e) { syncErr = 'Could not connect: ' + (e.message === 'wrong key' ? 'wrong key.' : 'check the link.'); linkUI(); }
   };
-  $('sResend').onclick = () => { if (!syncOn()) return; state.syncKeys = {}; syncDiff(); toastStatus('', 'RESENDING THIS AUDIT', state.rows.length + ' boxes', 'The sheet skips boxes it already has'); };
-  $('sCopyXl').onclick = async () => { try { await navigator.clipboard.writeText($('sExcel').value); $('sCopyXl').textContent = '✓ Copied'; } catch (e) { $('sExcel').select(); } };
+  $('sResend').onclick = () => { if (!syncOn()) return; state.syncKeys = {}; syncDiff(); snack('Sending this audit again. The sheet skips boxes it already has.'); };
+  $('sCopyXl').onclick = async () => { try { await navigator.clipboard.writeText($('sExcel').value); $('sCopyXl').textContent = 'Copied'; } catch (e) { $('sExcel').select(); } };
   $('sShare').onclick = async () => {
-    if (!prefs.syncUrl || !prefs.syncKey) { $('syncStatus').textContent = 'Save the link and key first'; return; }
+    if (!prefs.syncUrl || !prefs.syncKey) { $('syncStatus').className = 'status err'; $('syncStatus').textContent = 'Save the link and key first.'; return; }
     const link = location.origin + location.pathname + '?setup=' + encodeURIComponent(btoa(JSON.stringify({ u: prefs.syncUrl, k: prefs.syncKey })));
-    const text = 'IOL Scanner — tap to connect your phone to our desktop sheet: ' + link;
+    const text = 'IOL Scanner: tap to connect your phone to our desktop sheet: ' + link;
     if (navigator.share) { try { await navigator.share({ title: 'IOL Scanner desktop sync', text }); return; } catch (e) {} }
-    try { await navigator.clipboard.writeText(link); $('sShare').textContent = '✓ Link copied'; } catch (e) { prompt('Copy this link', link); }
+    try { await navigator.clipboard.writeText(link); $('sShare').textContent = 'Link copied'; } catch (e) { prompt('Copy this link', link); }
   };
   (function () {
     const m = location.search.match(/[?&]desk=([A-HJ-NP-Z2-9]{8})\b/);
@@ -658,10 +797,8 @@
       if (c.u && c.k) { prefs.syncUrl = c.u; prefs.syncKey = c.k; prefs.syncOn = true; savePrefs(); }
     } catch (e) {}
     history.replaceState(null, '', location.pathname);
-    setTimeout(() => { openSync(); $('sName').focus(); $('syncStatus').textContent = 'Desktop link added. Type your name and tap Save & test.'; }, 400);
+    setTimeout(() => { go('pc'); document.querySelector('details.adv').open = true; $('myName').focus(); $('syncStatus').textContent = 'Desktop link added. Type your name and tap Save and test.'; }, 400);
   })();
-  syncBadge();
-  setTimeout(() => { syncDiff(); syncFlush(); }, 800);
 
   // ---------- Bluetooth keyboard mode (APK only): phone acts like a Bluetooth barcode scanner ----------
   const KB = NP.BtKeyboard;
@@ -673,41 +810,37 @@
     return KB.type({ text, enter: prefs.kbEnter !== false, charMs: kbCharMs() })
       .finally(() => { kbPending = Math.max(0, kbPending - 1); kbBadge(); });
   }
-  const kbOn = () => !!(KB && prefs.kb && kbState.connected);
   function kbText(raw) { return String(raw || '').replace(/[\x00-\x1f\x7f]+/g, '').trim(); }   // exact code text; the invisible GS separator is not typed
   function kbTypeRow(raw) {
     if (!KB || !prefs.kb) return;
-    if (!kbState.connected) { setTimeout(() => toastStatus('warn', 'NOT TYPED — PC NOT CONNECTED', kbText(raw), 'Tap ⌨ PC keyboard to reconnect. The box is still saved here.'), 50); return; }
-    kbSend(kbText(raw)).catch((e) => toastStatus('warn', 'NOT TYPED ON PC', kbText(raw), e.message || String(e)));
+    if (!kbState.connected) { setTimeout(() => card('warn', 'Not typed: the PC is not connected', { code: kbText(raw), note: 'Open PC to reconnect. The box is saved on this phone.' }), 50); return; }
+    kbSend(kbText(raw)).catch((e) => card('warn', 'Not typed on the PC', { code: kbText(raw), note: e.message || String(e) }));
   }
   function kbBadge() {
-    const b = $('kbBtn'); if (!b) return;
-    b.hidden = !KB;
-    b.textContent = !prefs.kb ? '⌨ PC keyboard' : !kbState.connected ? '⌨ PC: not connected' :
-      kbPending ? '⌨ Typing on PC… (' + kbPending + (kbPending > 1 ? ' scans' : ' scan') + ' left)' : '⌨ PC ✓ ' + (kbState.hostName || '');
-    b.className = 'btn' + (prefs.kb ? (kbState.connected ? ' kbok' : ' kbwait') : '');
-    if (!$('kbDlg').open) return;
+    $('kbCard').hidden = !KB; $('kbWeb').hidden = NATIVE;
+    linkUI();
+    if (!KB) return;
     const on = !!prefs.kb;
     $('kbOff').hidden = on; $('kbOnBox').hidden = !on;
-    $('kbStatus').className = 'syncst ' + (!on ? '' : kbState.connected ? 'ok' : 'wait');
+    $('kbStatus').className = 'status ' + (!on ? '' : kbState.connected ? 'ok' : 'wait');
     $('kbStatus').textContent = !on ? 'Keyboard mode is off.' :
       !kbState.bluetoothOn ? 'Turn on Bluetooth on this phone.' :
       !kbState.registered ? 'Starting…' :
-      kbState.connected ? '✓ Connected to ' + (kbState.hostName || 'PC') + '. Put the cursor in Excel / billing software and scan.' : 'Waiting for a PC — pair or connect below.';
+      kbState.connected ? 'Connected to ' + (kbState.hostName || 'the PC') + '. Put the cursor in Excel or your billing software and scan.' : 'Waiting for a PC. Pair or connect below.';
     $('kbConnected').hidden = !kbState.connected; $('kbPair').hidden = !!kbState.connected;
     $('kbPhone').textContent = kbState.phoneName || 'this phone';
     $('kbEnter').checked = prefs.kbEnter !== false;
     $('kbSpeed').value = prefs.kbSpeed || 'normal';
     const list = $('kbBonded'); list.innerHTML = '';
     (kbState.bonded || []).forEach((d) => {
-      const b2 = document.createElement('button'); b2.type = 'button'; b2.className = 'btn sm';
-      b2.textContent = (d.address === kbState.lastHost ? '★ ' : '') + 'Connect to ' + d.name;
+      const b2 = document.createElement('button'); b2.type = 'button'; b2.className = 'btn';
+      b2.textContent = 'Connect to ' + d.name + (d.address === kbState.lastHost ? ' (last used)' : '');
       b2.onclick = async () => { $('kbStatus').textContent = 'Connecting to ' + d.name + '…'; try { await KB.connect({ address: d.address }); } catch (e) { $('kbStatus').textContent = e.message || String(e); } };
       list.appendChild(b2);
     });
-    if (!(kbState.bonded || []).length) list.innerHTML = '<div class="help" style="padding:0">No paired PCs yet.</div>';
+    if (!(kbState.bonded || []).length) list.innerHTML = '<p class="meta" style="margin:0">No paired PCs yet.</p>';
   }
-  async function kbRefresh() { if (!KB) return; try { kbState = await KB.status(); } catch (e) {} kbBadge(); }
+  async function kbRefresh() { if (!KB) { kbBadge(); return; } try { kbState = await KB.status(); } catch (e) {} kbBadge(); }
   async function kbStart() {
     try { kbState = await KB.start(); } catch (e) { $('kbStatus').textContent = e.message || String(e); }
     kbBadge();
@@ -715,10 +848,9 @@
   if (KB) {
     KB.addListener('state', (st) => {
       const was = kbState.connected; kbState = st; kbBadge();
-      if (st.connected && !was) { fb('ok'); toastStatus('ok', '⌨ CONNECTED TO ' + (st.hostName || 'PC'), 'Bluetooth keyboard', 'Put the cursor in Excel and scan — each new box is typed there'); }
-      if (!st.connected && was && prefs.kb) toastStatus('warn', '⌨ PC DISCONNECTED', st.hostName || '', 'Scans are still saved on the phone. Tap ⌨ PC keyboard to reconnect.');
+      if (st.connected && !was) { fb('ok'); card('ok', 'Connected to ' + (st.hostName || 'the PC') + ' as a keyboard', { text: 'Put the cursor in Excel and scan. Each new box is typed there.' }); }
+      if (!st.connected && was && prefs.kb) card('warn', 'PC keyboard disconnected', { text: st.hostName || '', note: 'Scans are still saved on this phone. Open PC to reconnect.' });
     });
-    $('kbBtn').onclick = async () => { await kbRefresh(); $('kbDlg').showModal(); kbBadge(); };
     $('kbTurnOn').onclick = async () => { prefs.kb = true; savePrefs(); kbBadge(); await kbStart(); };
     $('kbTurnOff').onclick = async () => { prefs.kb = false; savePrefs(); try { await KB.disconnect(); } catch (e) {} kbBadge(); };
     $('kbVisible').onclick = async () => { try { await KB.discoverable(); } catch (e) { $('kbStatus').textContent = e.message || String(e); } };
@@ -734,76 +866,81 @@
   }
   kbBadge();
 
-  // ---------- misc buttons ----------
-  $('undoBtn').onclick = () => {
-    const r = state.rows[state.rows.length - 1]; if (!r) return;
-    if (confirm('Remove last scan #' + state.rows.length + ' (' + (r.sn || r.raw) + ')?')) { state.rows.pop(); save(); render(); toastStatus('', 'REMOVED', r.sn || r.raw, ''); }
+  // ---------- undo ----------
+  $('undoBtn').onclick = async () => {
+    const r = state.rows[state.rows.length - 1];
+    if (!r) { snack('Nothing to undo yet.'); return; }
+    const n = state.rows.length;
+    if (!await ask('Remove the last box, #' + n + '?', r.sn ? 'Serial ' + r.sn : fullOf(r), 'Remove', true)) return;
+    if (state.rows[state.rows.length - 1] !== r) return;
+    state.rows.pop(); save(); render(); card('', 'Removed #' + n, { code: r.sn || r.raw });
   };
-  async function openAudit(a, msg) {
+
+  // ---------- saved audits ----------
+  async function openAudit(a, msg, dest) {
     syncDiff();
     await flushLib();
     state = a; filter = 'all'; $('search').value = '';
     $('customer').value = state.customer || '';
-    save(); render(); closeLib();
-    toastStatus('', msg || 'OPENED', state.customer || 'Untitled audit', state.rows.length + ' boxes · scan to add more boxes to this audit');
+    save(); render();
+    card('', (msg || 'Opened') + ' ' + (state.customer || 'Untitled audit'), { text: plural(state.rows.length, 'box', 'boxes') + ' in this audit.', note: 'Scan to add more boxes to it.' });
+    go(dest || 'boxes');
+    if (dest !== 'scan') snack((msg || 'Opened') + ' ' + (state.customer || 'Untitled audit'));
     setTimeout(nextPowerAsk, 300);
   }
   async function newAudit() {
-    if (!state.rows.length && !state.customer) { closeLib(); $('customer').focus(); return; }
-    await openAudit(blankAudit(), 'NEW AUDIT');
-    toastStatus('', 'NEW AUDIT', '—', 'Enter the customer name and start scanning. Previous audit is saved in ☰ Audits.');
-    $('customer').focus();
+    if (state.rows.length || state.customer) await openAudit(blankAudit(), 'New audit', 'scan');
+    else go('scan');
+    card('', 'New audit', { text: 'Type the customer name, then scan.', note: 'Your earlier audits are saved in Audits.' });
+    setTimeout(() => $('customer').focus(), 150);
   }
-  $('newBtn').onclick = newAudit;
-
-  // ---------- saved audits library ----------
-  function fmtDate(t) { return new Date(t).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }); }
-  function closeLib() { if ($('libDlg').open) $('libDlg').close(); }
   async function openLib() {
     await flushLib();
-    $('libSearch').value = '';
-    $('libDlg').showModal();
     renderLib();
     try {
       const e = await navigator.storage.estimate();
-      $('libInfo').textContent = 'Saved on this phone · works offline · ' + (e.usage / 1048576).toFixed(1) + ' MB used';
-    } catch (err) { $('libInfo').textContent = 'Saved on this phone · works offline'; }
+      $('libInfo').textContent = 'Saved on this phone. Works offline. ' + (e.usage / 1048576).toFixed(1) + ' MB used.';
+    } catch (err) { $('libInfo').textContent = 'Saved on this phone. Works offline.'; }
   }
   async function renderLib() {
     const ul = $('libList');
     let all = [];
     try { all = hasLib ? await IOLStore.all() : [state]; } catch (e) { all = [state]; }
     if (!all.some((a) => a.id === state.id)) all.push(state);
+    all = all.map((a) => a.id === state.id ? state : a);              // the open audit may be newer than its saved copy
     const q = $('libSearch').value.trim().toLowerCase();
     all = all.filter((a) => a.rows.length || a.customer || a.id === state.id)
       .filter((a) => !q || (a.customer || 'untitled').toLowerCase().includes(q) || a.rows.some((r) => (r.sn || '').includes(q)))
       .sort((a, b) => (b.updated || b.started) - (a.updated || a.started));
-    ul.innerHTML = all.length ? '' : '<li class="empty" style="display:block">No saved audits</li>';
+    ul.innerHTML = all.length ? '' : '<li class="empty">No saved audits match.</li>';
     all.forEach((a) => {
-      const cur = a.id === state.id;
+      const cur = a.id === state.id, name = a.customer || 'Untitled audit';
       const nExp = a.rows.filter((r) => P.expiryStatus(r.exp) === 'expired').length;
-      const li = document.createElement('li'); li.className = 'aud' + (cur ? ' cur' : '');
-      li.innerHTML = '<div class="ainfo"><div class="aname"></div><div class="meta"></div></div>' +
-        '<div class="abtns"><button class="btn sm" data-a="open"></button><button class="btn sm" data-a="xl">⬇ Excel</button><button class="btn sm" data-a="share">↗</button><button class="btn sm danger" data-a="del">🗑</button></div>';
-      li.querySelector('.aname').textContent = (a.customer || 'Untitled audit') + (cur ? '  · open now' : '');
-      li.querySelector('.meta').textContent = a.rows.length + (a.rows.length === 1 ? ' box' : ' boxes') + (nExp ? ' · ' + nExp + ' expired' : '') + ' · ' + fmtDate(a.started) + (a.updated && a.updated - a.started > 60000 ? ' · edited ' + fmtDate(a.updated) : '');
+      const li = document.createElement('li'); li.className = 'aud';
+      li.innerHTML = '<button type="button" class="ainfo"><span class="aname"><span></span>' + (cur ? '<span class="now">Open now</span>' : '') + '</span><span class="ameta"></span><span class="adate"></span></button>' +
+        '<div class="abtns"><button type="button" class="btn sm" data-a="open"></button>' +
+        '<button type="button" class="btn sm" data-a="xl">' + icon(NATIVE ? 'share' : 'download') + 'Excel</button>' +
+        '<button type="button" class="btn sm danger" data-a="del">' + icon('trash') + 'Delete</button></div>';
+      li.querySelector('.aname span').textContent = name;
+      li.querySelector('.ameta').textContent = plural(a.rows.length, 'box', 'boxes') + (nExp ? ', ' + nExp + ' expired' : '');
+      li.querySelector('.adate').textContent = 'Started ' + fmtDate(a.started) + (a.updated && a.updated - a.started > 60000 ? '. Changed ' + fmtDate(a.updated) : '');
       li.querySelector('[data-a=open]').textContent = cur ? 'Continue' : 'Open';
-      li.querySelector('[data-a=open]').onclick = () => cur ? closeLib() : openAudit(a);
-      li.querySelector('.ainfo').onclick = () => cur ? closeLib() : openAudit(a);
+      li.querySelector('[data-a=open]').setAttribute('aria-label', (cur ? 'Continue ' : 'Open ') + name);
+      li.querySelector('[data-a=xl]').setAttribute('aria-label', 'Excel file of ' + name);
+      li.querySelector('[data-a=del]').setAttribute('aria-label', 'Delete ' + name);
+      const open = () => cur ? go('boxes') : openAudit(a);
+      li.querySelector('[data-a=open]').onclick = open;
+      li.querySelector('.ainfo').onclick = open;
       li.querySelector('[data-a=xl]').onclick = () => downloadAudit(a);
-      li.querySelector('[data-a=share]').onclick = () => shareAudit(a);
       li.querySelector('[data-a=del]').onclick = async () => {
-        if (!confirm('Delete "' + (a.customer || 'Untitled audit') + '" (' + a.rows.length + ' boxes) from this phone? This cannot be undone. Export it first if you need it.')) return;
+        if (!await ask('Delete "' + name + '"?', plural(a.rows.length, 'box', 'boxes') + ' will be removed from this phone. This cannot be undone, so download the Excel file first if you need it.', 'Delete', true)) return;
         try { if (hasLib) await IOLStore.del(a.id); } catch (e) {}
-        if (cur) { state = blankAudit(); $('customer').value = ''; save(); await flushLib(); render(); }
-        renderLib();
+        if (cur) { state = blankAudit(); $('customer').value = ''; save(); await flushLib(); render(); card('idle', 'Ready to scan', { text: 'Type the customer name, then scan.' }); }
+        renderLib(); snack('Deleted ' + name);
       };
       ul.appendChild(li);
     });
   }
-  $('libBtn').onclick = openLib;
-  $('auditName').onclick = openLib;
-  $('libClose').onclick = closeLib;
   $('libNew').onclick = newAudit;
   $('libSearch').addEventListener('input', renderLib);
 
@@ -824,7 +961,7 @@
       const ps = wb.Sheets['Power Summary'];
       if (ps && ps.B1 && ps.B1.v) cust = String(ps.B1.v);
       a.customer = cust + ' (imported)';
-      const seen = new Set();
+      const seenK = new Set();
       aoa.slice(1).forEach((row) => {
         const full = cFull >= 0 ? String(row[cFull] || '').trim() : '';
         let r = full ? P.parse(full) : null;
@@ -836,17 +973,17 @@
         if (cSn >= 0 && row[cSn]) r.serial = String(row[cSn]).trim();
         if (cPow >= 0 && row[cPow]) { const pm = String(row[cPow]).match(/[+-]?\d{1,2}(?:\.\d{1,2})?/); if (pm) { r.power = parseFloat(pm[0]); r.powerText = P.fmtPower(r.power); } }
         if (cExp >= 0 && row[cExp]) r.expiry = String(row[cExp]).trim();
-        const key = r.serial || r.raw; if (seen.has(key)) return; seen.add(key);
+        const key = r.serial || r.raw; if (seenK.has(key)) return; seenK.add(key);
         a.rows.push({ id: rid(), full: P.fullContent(r.raw), sn: r.serial, power: r.power, powerText: r.powerText, exp: r.expiry, lot: r.lot, gtin: r.gtin, mfg: r.mfg, raw: r.raw, kind: r.kind === 'unknown' ? 'other' : r.kind, t: Date.now() });
       });
-      if (!a.rows.length) { alert('No IOL rows found in ' + f.name); return; }
+      if (!a.rows.length) { snack('No IOL rows found in ' + f.name, 6000); return; }
       a.rows.forEach((r) => { if (r.gtin && r.power != null && gmap[r.gtin] == null) gmap[r.gtin] = r.power; });
       saveGmap();
-      await openAudit(a, 'IMPORTED');
-    } catch (e) { alert('Could not read this file: ' + (e.message || e)); }
+      await openAudit(a, 'Imported');
+    } catch (e) { snack('Could not read this file: ' + (e.message || e), 6000); }
   });
 
-  // ---------- in-app power summary ----------
+  // ---------- power summary ----------
   $('sumBtn').onclick = () => {
     const by = {};
     state.rows.forEach((r) => {
@@ -855,21 +992,35 @@
       by[k].q++; const st = P.expiryStatus(r.exp); if (st === 'expired') by[k].e++; if (st === 'short') by[k].s++;
     });
     const keys = Object.keys(by).sort((a, b) => by[a].p - by[b].p);
-    $('sumTitle').textContent = (state.customer || 'Untitled audit') + ' · ' + state.rows.length + ' boxes';
+    $('sumTitle').textContent = (state.customer || 'Untitled audit') + ', ' + plural(state.rows.length, 'box', 'boxes');
     $('sumBody').innerHTML = keys.length ? keys.map((k) => '<tr data-k="' + esc(k) + '"><td>' + esc(k) + '</td><td>' + by[k].q + '</td><td class="' + (by[k].e ? 'bad' : '') + '">' + by[k].e + '</td><td class="' + (by[k].s ? 'warn' : '') + '">' + by[k].s + '</td></tr>').join('') : '<tr><td colspan="4">No boxes yet</td></tr>';
-    $('sumBody').querySelectorAll('tr[data-k]').forEach((tr) => { tr.onclick = () => { $('sumDlg').close(); filter = 'all'; $('search').value = tr.dataset.k.startsWith('+') || tr.dataset.k.startsWith('-') ? tr.dataset.k.replace('D', '') : ''; render(); $('list').scrollIntoView({ behavior: 'smooth' }); }; });
+    $('sumBody').querySelectorAll('tr[data-k]').forEach((tr) => {
+      tr.onclick = () => {
+        $('sumDlg').close(); filter = 'all';
+        $('search').value = tr.dataset.k.startsWith('+') || tr.dataset.k.startsWith('-') ? tr.dataset.k.replace('D', '') : '';
+        render();
+      };
+    });
     $('sumDlg').showModal();
   };
+  $('sumDlg').addEventListener('close', () => { $('sumDlg').returnValue = ''; });
   $('search').addEventListener('input', render);
-  $('soundBtn').onclick = () => { prefs.sound = !prefs.sound; savePrefs(); $('soundBtn').textContent = prefs.sound ? '🔊 Sound on' : '🔈 Sound off'; if (prefs.sound) tone(2700, 80); };
-  $('soundBtn').textContent = prefs.sound ? '🔊 Sound on' : '🔈 Sound off';
+
+  // ---------- settings ----------
+  $('soundSw').checked = prefs.sound !== false;
+  $('soundSw').addEventListener('change', () => { prefs.sound = $('soundSw').checked; savePrefs(); if (prefs.sound) tone(2700, 80); });
+  $('appVer').textContent = NATIVE ? 'IOL Scanner Android app, version ' + APP_VERSION + '.' : 'IOL Scanner web app. It updates itself when the phone is online.';
   $('customer').value = state.customer || '';
-  $('customer').addEventListener('input', () => { state.customer = $('customer').value; save(); });
+  $('customer').addEventListener('input', () => { state.customer = $('customer').value; save(); render(); });
   $('customer').addEventListener('blur', () => { if (window.__syncSoon) window.__syncSoon(); });
   $('customer').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('customer').blur(); });
 
   Object.keys(gmap).forEach(applyGmap);
   render();
+  if (state.rows.length) {
+    const r = state.rows[state.rows.length - 1];
+    card('', 'Continuing ' + (state.customer || 'this audit'), { facts: r, code: fullOf(r), note: 'Box #' + state.rows.length + ' was the last one scanned. Start scanning to add more.' });
+  }
   if (hasLib) {
     (async () => {
       try {
@@ -883,10 +1034,11 @@
   }
   document.addEventListener('visibilitychange', () => { if (document.hidden) flushLib(); });
   setTimeout(nextPowerAsk, 300);
+  setTimeout(() => { syncDiff(); syncFlush(); }, 800);
   if (!NATIVE && 'serviceWorker' in navigator && location.protocol === 'https:') {
     const hadCtrl = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => reg.update()).catch(() => {});
     navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadCtrl && !running) location.reload(); });
   }
-  window.__iol = { kbText, NATIVE, syncQ: () => syncQ, syncFlush, cropRect, detect: (x) => detector.detect(x), openLib, renderLib, flushLib, gmap: () => gmap, handleRaw, state: () => state, buildXlsx }; // for testing
+  window.__iol = { kbText, NATIVE, syncQ: () => syncQ, syncFlush, cropRect, detect: (x) => detector.detect(x), openLib, renderLib, flushLib, gmap: () => gmap, handleRaw, state: () => state, buildXlsx, go, view: () => view }; // for testing
 })();
