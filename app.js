@@ -5,7 +5,7 @@
   // Running inside the Android app (APK)?
   const NATIVE = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
   const NP = NATIVE ? (window.Capacitor.Plugins || {}) : {};
-  const APP_VERSION = '1.3';
+  const APP_VERSION = '1.4';
   const $ = (id) => document.getElementById(id);
   const KEY = 'iolAudit.v1', HIST = 'iolAudit.history', PREF = 'iolAudit.prefs';
 
@@ -27,6 +27,7 @@
   const blankAudit = () => ({ id: newId(), customer: '', started: Date.now(), updated: Date.now(), rows: [] });
   if (!state.id) state.id = newId();
   const hasLib = !!(window.IOLStore && window.indexedDB);
+  let rawIdx = null;                       // scanned code -> its row; rebuilt after every change
   let libTimer = null;
   function flushLib() {
     clearTimeout(libTimer); libTimer = null;
@@ -34,7 +35,7 @@
     return Promise.resolve();
   }
   function save() {
-    state.updated = Date.now();
+    state.updated = Date.now(); rawIdx = null;
     try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { card('warn', 'Phone storage is full', { note: 'Download the Excel file now. New scans may not be saved.' }); }
     clearTimeout(libTimer); libTimer = setTimeout(flushLib, 400);
     if (window.__syncSoon) window.__syncSoon();
@@ -122,68 +123,98 @@
   const FLAG_WORDS = { 'EXPIRED': 'expired', 'SHORT EXPIRY': 'expires within 6 months', 'NO SERIAL': 'no serial number', 'NO POWER': 'power missing' };
   const FLAG_TAGS = { 'EXPIRED': ['t-exp', 'Expired'], 'SHORT EXPIRY': ['t-short', '6 months or less'], 'NO SERIAL': ['t-inc', 'No serial'], 'NO POWER': ['t-inc', 'No power'] };
 
-  let lastUnknownAt = 0;
-  const seen = new Map();   // code -> last time the camera saw it (a code still in view is not re-added)
-  const addTimes = [];      // for the scans/min counter
-  const pendingSerial = new Map();
+  const seen = new Map();    // scanned code -> last time the camera saw it (a code still in view is not added again)
+  const quiet = new Map();   // other codes on a label just scanned (LOT, EAN, REF barcodes) -> last time seen
+  const alias = new Map();   // another code that belongs to an already scanned box -> that row
+  const reads = new Map();   // 1D barcode -> last read time: a barcode must be read in two frames in a row
+  const addTimes = [];       // for the scans/min counter
+  function rowOfRaw(raw) {
+    if (!rawIdx) {
+      rawIdx = new Map(); const live = new Set(state.rows);
+      state.rows.forEach((x) => { rawIdx.set(x.raw, x); (x.parts || []).forEach((q) => rawIdx.set(q, x)); });
+      alias.forEach((x, k) => { if (!live.has(x)) alias.delete(k); else if (!rawIdx.has(k)) rawIdx.set(k, x); });
+    }
+    return rawIdx.get(raw);
+  }
+  function resetScanMemory() { seen.clear(); quiet.clear(); alias.clear(); reads.clear(); if (win) clearTimeout(win.timer); win = null; rawIdx = null; }
 
-  function handleRaw(raw, source) {
+  // A code the camera decided on (see pick), or one typed / sent by a USB scanner
+  function handleRaw(raw, source, fmt, parts) {
     raw = String(raw || '');
     if (!raw.trim()) return;
-    const now = Date.now();
-    if (source === 'camera') {
-      const ls = seen.get(raw); seen.set(raw, now);
-      if (seen.size > 400) for (const [k, t] of seen) if (now - t > 5000) seen.delete(k);
-      if (ls && now - ls < 2500) return;                              // same code still in view
-    }
     const dm = raw.match(/[?&]desk=([A-HJ-NP-Z2-9]{8})\b/);
     if (dm) { pairDesk(dm[1]); return; }                              // the PC desk QR, not a lens box
-    const r = P.parse(raw);
+    const r = P.parse(raw, fmt);
     if (r.kind === 'bad') {                                           // failed check digit / date: a misread
-      if (source === 'camera') { seen.delete(raw); return; }          // ignore, next frame will read it right
+      if (source === 'camera') return;                                // ignore, the next frame reads it right
       fb('dup'); card('dup', 'Code not valid', { code: raw.slice(0, 60), note: 'Its check digit is wrong, so it was not added. Scan again or type the serial number.' });
       return;
     }
-
-    if (r.kind === 'unknown') {
-      if (source === 'camera' && now - lastUnknownAt < 1500) return;
-      lastUnknownAt = now;
-      r.kind = 'other';                                               // not a UDI code: save its full content as is
-    }
-
-    // camera saw only the small "Serial Number" code: wait briefly in case the UDI code is read too
-    if (r.kind === 'serial' && source === 'camera') {
-      if (pendingSerial.has(r.serial)) return;
-      pendingSerial.set(r.serial, setTimeout(() => { pendingSerial.delete(r.serial); commit(r, raw, 'camera-late'); }, 600));
-      return;
-    }
-    if (r.kind === 'udi' && pendingSerial.has(r.serial)) { clearTimeout(pendingSerial.get(r.serial)); pendingSerial.delete(r.serial); }
-    commit(r, raw, source);
+    if (r.kind === 'unknown') r.kind = 'other';                       // not an IOL code: save its full content as is
+    commit(r, raw, source, fmt || (source === 'manual' ? 'typed' : ''), parts);
   }
 
-  function commit(r, raw, source) {
+  // GS1 fields of a code; a plain "21…" barcode is read as GS1 here (it may be the second half of a split label)
+  function gs1Part(raw, r) { if (r && r.kind === 'udi') return r; const q = P.parse(raw); return q.kind === 'udi' ? q : null; }
+  // A GS1 label split in two barcodes, (01)GTIN(17)expiry in one and (10)LOT(21)serial in the other,
+  // read one after the other: join the second into the box just added
+  function joinRow(last, r, raw) {
+    if (!last || last.parts || last.kind !== 'udi') return false;   // the box before must itself be a GS1 code
+    const a = gs1Part(last.raw, last.kind === 'udi' ? { kind: 'udi', serial: last.sn, gtin: last.gtin, expiry: last.exp, lot: last.lot } : null), b = gs1Part(raw, r);
+    if (!a || !b) return false;
+    if (!((a.gtin && !a.serial && b.serial && !b.gtin) || (b.gtin && !b.serial && a.serial && !a.gtin))) return false;
+    if ((a.lot && b.lot && a.lot !== b.lot) || (a.expiry && b.expiry && a.expiry !== b.expiry)) return false;
+    const g = a.gtin ? last.raw : raw, o = a.gtin ? raw : last.raw, both = g + P.GS + o, c = P.parse(both);
+    if (c.kind !== 'udi' || !c.serial || !c.gtin || state.rows.some((x) => x !== last && x.sn === c.serial)) return false;
+    Object.assign(last, { raw: both, parts: [g, o], full: P.fullContent(both), sn: c.serial, gtin: c.gtin, exp: c.expiry || last.exp, lot: c.lot || last.lot, mfg: c.mfg || last.mfg, kind: 'udi', fmt: last.fmt || 'code_128' });
+    if (gmap[c.gtin] != null) setPower(last, gmap[c.gtin]); else if (last.power == null && c.power != null) setPower(last, c.power);
+    return true;
+  }
+
+  function commit(r, raw, source, fmt, parts) {
     const now = Date.now();
     const key = r.serial || r.raw;
-    const idx = state.rows.findIndex((x) => (x.sn || x.raw) === key);
+    const idx = state.rows.findIndex((x) => (x.sn || x.raw) === key || (x.parts && x.parts.includes(raw)));
+    let sameAs = -1;
     if (idx >= 0) {
       const ex = state.rows[idx];
       if (r.kind === 'udi' && ex.kind !== 'udi' && incomplete(ex)) {                       // upgrade serial-only row
-        Object.assign(ex, { full: P.fullContent(r.raw), power: r.power, powerText: r.powerText, exp: r.expiry, lot: r.lot, gtin: r.gtin, mfg: r.mfg, raw: r.raw, kind: 'udi' });
+        Object.assign(ex, { full: P.fullContent(r.raw, fmt), power: r.power, powerText: r.powerText, exp: r.expiry, lot: r.lot, gtin: r.gtin, mfg: r.mfg, raw: r.raw, kind: 'udi', fmt });
+        if (gmap[r.gtin] != null) setPower(ex, gmap[r.gtin]);
         save(); render(); announce(ex, idx, 'Updated');
         return;
       }
-      if (now - ex.t < 6000 && source !== 'manual') return;          // second code of the same box
-      fb('dup');
-      card('dup', 'Already scanned as #' + (idx + 1), { facts: ex, code: fullOf(ex), note: 'Not added again. Keep this box aside.' });
-      return;
+      if (r.serial || ex.sn) {                                       // a serial number means one box: never twice
+        if (raw !== ex.raw) { alias.set(raw, ex); rawIdx = null; }   // another code of this box
+        if (now - ex.t < 6000 && source !== 'manual') return;        // second code of the same box
+        fb('dup');
+        card('dup', 'Already scanned as #' + (idx + 1), { facts: ex, code: fullOf(ex), note: 'Not added again. Keep this box aside.' });
+        return;
+      }
+      sameAs = idx;                                                  // no serial (product barcode): may be the next box
+    }
+    const last = state.rows[state.rows.length - 1];
+    if (last && source !== 'manual' && now - last.t < 6000) {
+      // the box just added read again through its EAN or LOT barcode
+      if (!r.serial && last.sn && ((r.gtin && r.gtin === last.gtin) || (raw && (raw === last.lot || raw === last.sn)))) { alias.set(raw, last); rawIdx = null; return; }
+      if (joinRow(last, r, raw)) {
+        kbTypeRow(raw); save(); render();
+        announce(last, state.rows.length - 1, 'Second barcode added to');
+        nextPowerAsk();
+        return;
+      }
     }
     if (r.gtin && gmap[r.gtin] != null) { r.power = gmap[r.gtin]; r.powerText = P.fmtPower(r.power); }
-    const row = { id: rid(), full: P.fullContent(r.raw), sn: r.serial, power: r.power, powerText: r.powerText, exp: r.expiry, lot: r.lot, gtin: r.gtin, mfg: r.mfg, raw: r.raw, kind: r.kind, t: now };
+    const row = { id: rid(), full: P.fullContent(r.raw, fmt), sn: r.serial, power: r.power, powerText: r.powerText, exp: r.expiry, lot: r.lot, gtin: r.gtin, mfg: r.mfg, raw: r.raw, kind: r.kind, fmt: fmt || '', t: now };
+    if (parts) row.parts = parts;
     state.rows.push(row);
     kbTypeRow(r.raw);
     addTimes.push(now); if (addTimes.length > 20) addTimes.shift();
     save(); render();
-    announce(row, state.rows.length - 1, 'Added');
+    if (sameAs >= 0) {
+      fb('warn');
+      card('warn', 'Added #' + state.rows.length + '. Same code as #' + (sameAs + 1), { facts: row, code: fullOf(row), note: 'This code has no serial number, so it cannot tell two boxes apart. If you scanned the same box again, tap Undo last.' });
+    } else announce(row, state.rows.length - 1, 'Added');
     if (syncOn() && !state.customer) card('warn', 'Added #' + state.rows.length + '. Type the customer name to send it to the PC', { facts: row, code: fullOf(row), note: 'Scans wait on this phone until the customer name is typed at the top.' });
     showRate();
     nextPowerAsk();
@@ -289,7 +320,8 @@
       shown++;
       const li = document.createElement('li');
       const tags = f.map((x) => '<span class="tag ' + FLAG_TAGS[x][0] + '">' + FLAG_TAGS[x][1] + '</span>').join('');
-      li.innerHTML = '<span class="n">' + (i + 1) + '</span><div><p class="code"></p><p class="facts">' + factsHtml(r) + tags + '</p></div>' +
+      const ct = r.kind !== 'udi' && r.kind !== 'text' && P.fmtName(r.fmt, r.kind) ? '<span class="ctype">' + esc(P.fmtName(r.fmt, r.kind)) + '</span>' : '';
+      li.innerHTML = '<span class="n">' + (i + 1) + '</span><div><p class="code"></p><p class="facts">' + factsHtml(r) + ct + tags + '</p></div>' +
         '<button type="button" class="edit" aria-label="Edit box ' + (i + 1) + '">' + icon('edit') + '</button>';
       li.querySelector('.code').innerHTML = codeHtml(fullOf(r));
       li.querySelector('.edit').onclick = () => openEdit(i);
@@ -312,7 +344,7 @@
     editIdx = i; const r = state.rows[i];
     $('editTitle').textContent = 'Edit box #' + (i + 1);
     $('eSn').value = r.sn || ''; $('ePow').value = r.powerText || ''; $('eExp').value = r.exp || '';
-    $('eRaw').textContent = r.raw ? 'Code: ' + r.raw.replace(/\x1d/g, '<GS>') : '';
+    $('eRaw').textContent = (P.fmtName(r.fmt, r.kind) ? P.fmtName(r.fmt, r.kind) + '. ' : '') + (r.raw ? 'Code: ' + r.raw.replace(/\x1d/g, '<GS>') : '');
     $('editDlg').showModal();
   }
   $('editDlg').addEventListener('close', async () => {
@@ -354,11 +386,17 @@
   // Self-test: really decode a sample label code with the phone's built-in reader.
   // (On Android the reader can report "no DataMatrix" until Google Play finishes a download.)
   const SELFTEST = 'data:image/png;base64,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';
+  // Square codes always; normal barcodes too unless switched off in Settings
+  const WANT_2D = ['data_matrix', 'qr_code'], WANT_1D = ['code_128', 'code_39', 'code_93', 'ean_13', 'ean_8', 'upc_a', 'upc_e', 'itf'];
+  const wanted = () => prefs.bars === false ? WANT_2D : WANT_2D.concat(WANT_1D);
   async function nativeDetector() {
     if (!('BarcodeDetector' in window)) return null;
     const img = new Image(); img.src = SELFTEST;
     try { await img.decode(); } catch (e) { return null; }
-    for (const opts of [{ formats: ['data_matrix', 'qr_code'] }, { formats: ['data_matrix'] }, undefined]) {
+    let sup = [];
+    try { sup = await window.BarcodeDetector.getSupportedFormats(); } catch (e) {}
+    const want = wanted().filter((f) => !sup.length || sup.includes(f));
+    for (const opts of [{ formats: want }, { formats: WANT_2D }, { formats: ['data_matrix'] }, undefined]) {
       try {
         const d = opts ? new window.BarcodeDetector(opts) : new window.BarcodeDetector();
         const out = await d.detect(img);
@@ -388,7 +426,7 @@
     const api = window.BarcodeDetectionAPI;
     api.setZXingModuleOverrides({ locateFile: (p, pre) => p.endsWith('.wasm') ? new URL('zxing_reader.wasm', location.href).href : pre + p });
     $('engine').textContent = 'Compatible mode';
-    return new api.BarcodeDetector({ formats: ['data_matrix', 'qr_code'] });
+    return new api.BarcodeDetector({ formats: wanted() });
   }
   function camMsg(text, btnLabel) {
     const m = $('camMsg'); m.style.display = '';
@@ -488,30 +526,120 @@
     else setTimeout(loop, 16);
   }
 
-  function pick(codes, w, h) {
-    const cx = w / 2, cy = h / 2;
-    const items = codes.map((c) => {
-      const b = c.boundingBox || { x: 0, y: 0, width: 0, height: 0 };
-      const d = Math.hypot(b.x + b.width / 2 - cx, b.y + b.height / 2 - cy);
-      return { raw: c.rawValue, p: P.parse(c.rawValue), d };
+  // Which camera code counts. A label can carry several codes (square code, EAN, LOT, serial barcode):
+  //  - a 1D barcode must be read in two frames in a row (a single read can be wrong)
+  //  - only the label nearest the centre is looked at
+  //  - a full box code (square code with serial, back-label QR) is added at once
+  //  - other codes wait a moment in case a fuller code on the same label is read; the best one is added
+  //  - the remaining codes on that label stay quiet while they are in view
+  const full = (p) => (p.kind === 'udi' && !!p.serial && !!p.gtin) || (p.kind === 'text' && !!p.serial);
+  const isId = (p) => !!p.serial;                                    // a serial number identifies one box
+  const grp = (p) => full(p) ? 0 : p.serial ? 1 : p.kind === 'udi' ? 2 : p.kind === 'product' ? 3 : 4;
+  let win = null;                                                    // codes waiting: { c: Map, t0, timer }
+  function readTwice(raw, now) {
+    const t = reads.get(raw); reads.set(raw, now);
+    if (reads.size > 300) for (const [k, v] of reads) if (now - v > 5000) reads.delete(k);
+    return !!(t && now - t < 700);
+  }
+  function joinFrame(items) {                                        // both halves of a split GS1 label in view
+    const A = items.filter((i) => { const g = gs1Part(i.raw, i.p); return g && g.gtin && !g.serial; });
+    const B = items.filter((i) => { const g = gs1Part(i.raw, i.p); return g && g.serial && !g.gtin; });
+    if (!A.length || !B.length) return items;
+    const used = new Set(), out = [];
+    A.forEach((a) => {
+      let best = null, bd = Infinity;
+      B.forEach((b) => { if (!used.has(b)) { const dd = Math.hypot(a.x - b.x, a.y - b.y); if (dd < bd) { bd = dd; best = b; } } });
+      const raw = best ? a.raw + P.GS + best.raw : '', p = best ? P.parse(raw, a.fmt) : null;
+      if (p && full(p)) { used.add(best); used.add(a); out.push({ raw, fmt: a.fmt, p, x: (a.x + best.x) / 2, y: (a.y + best.y) / 2, size: Math.max(a.size, best.size), parts: [a.raw, best.raw] }); }
     });
-    const udi = items.filter((i) => i.p.kind === 'udi').sort((a, b) => a.d - b.d);
+    return items.filter((i) => !used.has(i)).concat(out);
+  }
+  const trace = (...a) => { if (Array.isArray(window.__iolTrace)) window.__iolTrace.push([Date.now() % 100000].concat(a)); };
+  function take(i) {
+    trace('take', i.raw, i.fmt);
     const before = state.rows.length;
-    if (prefs.multi && udi.length) {
-      const done = new Set();
-      udi.forEach((i) => { if (!done.has(i.raw)) { done.add(i.raw); handleRaw(i.raw, 'camera'); } });
+    handleRaw(i.raw, 'camera', i.fmt, i.parts);
+    seen.set(i.raw, Date.now());
+    if (!rowOfRaw(i.raw)) quiet.set(i.raw, Date.now());
+    if (state.rows.length > before) holdUntil = Date.now() + (prefs.multi ? 0 : 250);   // short trigger-release
+  }
+  function endWait() {                                               // codes waiting were on the label just handled
+    if (!win) return;
+    clearTimeout(win.timer);
+    const now = Date.now();
+    win.c.forEach((i) => { if (!isId(i.p)) quiet.set(i.raw, now); });
+    win = null;
+  }
+  function wait(t, now) {
+    if (!win) win = { c: new Map(), t0: now, timer: 0 };
+    if (win.c.has(t.raw)) { win.c.set(t.raw, t); return; }
+    win.c.set(t.raw, t);
+    clearTimeout(win.timer);                                         // up to 1.5 s while new codes keep appearing
+    win.timer = setTimeout(decide, Math.max(50, Math.min(win.t0 + 1500, Math.max(win.t0 + 700, now + 400)) - now));
+  }
+  function decide() {
+    const w2 = win; win = null;
+    if (!w2) return;
+    const c = [...w2.c.values()].sort((a, b) => grp(a.p) - grp(b.p) || a.d - b.d);
+    take(c[0]);
+    const now = Date.now();
+    c.slice(1).forEach((i) => { if (!isId(i.p)) quiet.set(i.raw, now); });
+  }
+  function pick(codes, w, h) {
+    const now = Date.now();
+    let items = [];
+    for (const c of codes) {
+      const raw = String(c.rawValue || ''), fmt = c.format || '';
+      if (!raw.trim()) continue;
+      if (/[?&]desk=([A-HJ-NP-Z2-9]{8})\b/.test(raw)) {            // the PC desk QR
+        const ls = seen.get(raw); seen.set(raw, now);
+        if (!(ls && now - ls < 2500)) handleRaw(raw, 'camera');
+        return;
+      }
+      if (P.LINEAR.includes(fmt) && (prefs.bars === false || !readTwice(raw, now))) continue;
+      const p = P.parse(raw, fmt);
+      if (p.kind === 'bad') continue;
+      const b = c.boundingBox || { x: 0, y: 0, width: 0, height: 0 };
+      items.push({ raw, fmt, p, x: b.x + b.width / 2, y: b.y + b.height / 2, size: Math.max(b.width, b.height) });
+    }
+    if (!items.length) return;
+    items = joinFrame(items);
+    items.forEach((i) => {
+      i.d = Math.hypot(i.x - w / 2, i.y - h / 2);
+      const ls = seen.get(i.raw);                                    // handled and in view ever since: held
+      if (ls && now - ls < (isId(i.p) ? 2500 : 1500)) { seen.set(i.raw, now); i.held = true; }
+      else if (ls) seen.delete(i.raw);                               // back in view after a while: counts as new
+      const q = quiet.get(i.raw);
+      if (q && now - q < 1500) { quiet.set(i.raw, now); i.held = true; }
+    });
+    if (seen.size > 400) for (const [k, t] of seen) if (now - t > 5000) seen.delete(k);
+    if (quiet.size > 400) for (const [k, t] of quiet) if (now - t > 5000) quiet.delete(k);
+    const before = state.rows.length;
+    if (prefs.multi && items.some((i) => full(i.p))) {              // multi-box: every full box code in view
+      items.sort((a, b) => a.d - b.d).forEach((i) => { if (full(i.p) && !i.held) take(i); });
+      items.forEach((i) => { if (!full(i.p) && !i.held && !isId(i.p)) quiet.set(i.raw, now); });
+      endWait();
     } else {
-      const ok = items.filter((i) => i.p.kind !== 'bad');
-      const chosen = udi[0] || ok.filter((i) => i.p.kind !== 'unknown').sort((a, b) => a.d - b.d)[0] || ok[0];
-      if (chosen) handleRaw(chosen.raw, 'camera');
+      const near = items.reduce((a, b) => (b.d < a.d ? b : a));     // the label nearest the centre
+      const R = Math.max(0.3 * w, 1.6 * near.size);
+      const label = items.filter((i) => Math.hypot(i.x - near.x, i.y - near.y) <= R);
+      const t = label.slice().sort((a, b) => grp(a.p) - grp(b.p) || a.d - b.d)[0];
+      trace('frame', items.map((i) => i.raw + (i.held ? ' held' : '')).join(' | '), 't=' + t.raw);
+      if (t.held) {                                                  // aiming at a box already scanned
+        label.forEach((i) => { if (i !== t && !i.held && !isId(i.p)) quiet.set(i.raw, now); });
+        endWait();
+      } else if (full(t.p)) {
+        take(t);
+        label.forEach((i) => { if (i !== t && !isId(i.p)) quiet.set(i.raw, now); });
+        endWait();
+      } else wait(t, now);
     }
     const added = state.rows.length - before;
-    if (added) holdUntil = Date.now() + (prefs.multi ? 0 : 250);    // short trigger-release after each box
     if (added > 1) {
       const fresh = state.rows.slice(before), warn = fresh.filter((r) => flagsOf(r).length);
       card(warn.length ? 'warn' : 'ok', 'Added ' + added + ' boxes (#' + (before + 1) + ' to #' + state.rows.length + ')' + (warn.length ? ', ' + warn.length + ' need a look' : ''), {
-        code: fresh.map((r) => r.sn).join(', '),
-        note: warn.length ? warn.map((r) => r.sn + ': ' + flagsOf(r).map((x) => FLAG_WORDS[x]).join(', ')).join('. ') : 'All read correctly.',
+        code: fresh.map((r) => r.sn || r.raw).join(', '),
+        note: warn.length ? warn.map((r) => (r.sn || r.raw) + ': ' + flagsOf(r).map((x) => FLAG_WORDS[x]).join(', ')).join('. ') : 'All read correctly.',
       });
     }
   }
@@ -564,9 +692,9 @@
     const s1 = X.utils.aoa_to_sheet(a1); s1['!cols'] = [{ wch: 6 }, { wch: 75 }];
     X.utils.book_append_sheet(wb, s1, 'Audit');
 
-    const a2 = [['S.No', 'Serial No', 'Power', 'Expiry', 'Status', 'LOT', 'UDI-DI (GTIN)', 'Mfg', 'Scan time', 'Scanned Content']];
-    a.rows.forEach((r, i) => a2.push([i + 1, r.sn, r.powerText, r.exp, flagsOf(r).join(', ') || 'OK', r.lot, r.gtin, r.mfg, new Date(r.t).toLocaleString('en-IN'), fullOf(r)]));
-    const s2 = X.utils.aoa_to_sheet(a2); s2['!cols'] = [6, 14, 9, 10, 18, 16, 17, 9, 22, 75].map((w) => ({ wch: w }));
+    const a2 = [['S.No', 'Serial No', 'Power', 'Expiry', 'Status', 'LOT', 'UDI-DI (GTIN)', 'Mfg', 'Scan time', 'Scanned Content', 'Code type']];
+    a.rows.forEach((r, i) => a2.push([i + 1, r.sn, r.powerText, r.exp, flagsOf(r).join(', ') || 'OK', r.lot, r.gtin, r.mfg, new Date(r.t).toLocaleString('en-IN'), fullOf(r), P.fmtName(r.fmt, r.kind)]));
+    const s2 = X.utils.aoa_to_sheet(a2); s2['!cols'] = [6, 14, 9, 10, 18, 16, 17, 9, 22, 75, 14].map((w) => ({ wch: w }));
     X.utils.book_append_sheet(wb, s2, 'Details');
 
     const by = {};
@@ -881,6 +1009,7 @@
     syncDiff();
     await flushLib();
     state = a; filter = 'all'; $('search').value = '';
+    resetScanMemory();
     $('customer').value = state.customer || '';
     save(); render();
     card('', (msg || 'Opened') + ' ' + (state.customer || 'Untitled audit'), { text: plural(state.rows.length, 'box', 'boxes') + ' in this audit.', note: 'Scan to add more boxes to it.' });
@@ -1007,6 +1136,13 @@
   $('search').addEventListener('input', render);
 
   // ---------- settings ----------
+  $('barsSw').checked = prefs.bars !== false;
+  $('barsSw').addEventListener('change', () => {
+    prefs.bars = $('barsSw').checked; savePrefs();
+    detector = null;                                    // the reader is made again with the new list of code types
+    if (running) { stopCamera(); syncCam(); }
+    snack(prefs.bars ? 'Barcodes are read too' : 'Only square codes and QR codes are read');
+  });
   $('soundSw').checked = prefs.sound !== false;
   $('soundSw').addEventListener('change', () => { prefs.sound = $('soundSw').checked; savePrefs(); if (prefs.sound) tone(2700, 80); });
   $('appVer').textContent = NATIVE ? 'IOL Scanner Android app, version ' + APP_VERSION + '.' : 'IOL Scanner web app. It updates itself when the phone is online.';

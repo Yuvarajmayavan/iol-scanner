@@ -1,4 +1,4 @@
-const CACHE = 'iol-scanner-v15';
+const CACHE = 'iol-scanner-v16';
 const FILES = ['./', 'index.html', 'app.js', 'parser.js', 'store.js', 'desk.html', 'qrcode.js', 'manifest.webmanifest',
   'logo.svg', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png',
   'fonts/atkinson-next-400.woff2', 'fonts/atkinson-next-700.woff2', 'fonts/atkinson-mono-400.woff2', 'fonts/atkinson-mono-700.woff2',

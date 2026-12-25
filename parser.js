@@ -1,4 +1,4 @@
-/* IOL label parser — GS1 UDI (DataMatrix / QR / GS1-128) + plain text fallback.
+/* IOL label parser — GS1 UDI (DataMatrix / QR / GS1-128), EAN/UPC product barcodes, plain text fallback.
    Works in the browser (window.IOLParser) and in Node (module.exports) for tests. */
 (function (root) {
   'use strict';
@@ -6,6 +6,9 @@
   const FIXED = { '00': 18, '01': 14, '02': 14, '11': 6, '12': 6, '13': 6, '15': 6, '16': 6, '17': 6, '20': 2 };
   const VAR3 = ['240', '241', '250', '251', '253', '254'];
   const VAR2 = ['10', '21', '22', '30', '37', '90', '91', '92', '93', '94', '95', '96', '97', '98', '99'];
+  const LINEAR = ['code_128', 'code_39', 'code_93', 'codabar', 'ean_13', 'ean_8', 'upc_a', 'upc_e', 'itf'];   // 1D barcodes
+  const PRODUCT = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'itf'];
+  const LOT_RE = /^[A-Z]{2}\d{2}[A-Z]\d{8}$/;   // Biotech LOT, e.g. HC25G02382300
 
   function clean(raw) {
     return String(raw || '')
@@ -18,9 +21,12 @@
   }
 
   // Parse GS1 element string. Returns {ai: value} or null.
-  function parseGS1(raw) {
+  // strict (1D barcodes): plain Code 128 serials can start with 10/21 too, so a barcode only
+  // counts as GS1 when it has a GS separator, a GTIN at the start, brackets or a ]C1 prefix
+  function parseGS1(raw, strict) {
     const s = clean(raw);
     if (!s) return null;
+    if (strict && !/^\](C1|e0|d2|Q3)/.test(String(raw)) && s.indexOf(GS) < 0 && !/^(01|02|00)\d{14}/.test(s) && !/^\(\d{2,4}\)/.test(s)) return null;
     const out = {}; const order = [];
     Object.defineProperty(out, '_order', { value: order, enumerable: false });
     // Human-readable form: (01)0890...(11)250700(17)290600(10)HC..(21)123
@@ -113,8 +119,8 @@
 
   // Full code content as text: GS1 codes in label form (01)...(11)...(17)...(10)...(21)...
   // other codes as scanned, minus control characters Excel cannot store
-  function fullContent(raw) {
-    const g = parseGS1(raw);
+  function fullContent(raw, fmt) {
+    const g = parseGS1(raw, LINEAR.includes(fmt));
     if (g) {
       const keys = (g._order && g._order.length) ? g._order : Object.keys(g);
       const seen = {};
@@ -133,10 +139,20 @@
   const dateOk = (v) => !v || (/^\d{6}$/.test(v) && +v.substr(2, 2) >= 1 && +v.substr(2, 2) <= 12);
 
   /* Main entry. Returns:
-     {kind:'udi'|'serial'|'text'|'unknown', serial, power(number|null), powerText, expiry, lot, gtin, mfg, raw} */
-  function parse(raw) {
+     {kind:'udi'|'product'|'serial'|'text'|'unknown'|'bad', serial, power(number|null), powerText, expiry, lot, gtin, mfg, raw}
+     fmt: the code type the camera reported (code_128, ean_13, data_matrix...), or '' when typed */
+  function parse(raw, fmt) {
     const base = { raw: String(raw || ''), serial: '', power: null, powerText: '', expiry: '', lot: '', gtin: '', mfg: '' };
-    const g = parseGS1(raw);
+    fmt = fmt || '';
+    // EAN / UPC / ITF-14: a product code (GTIN), the same on every box of that product
+    if (PRODUCT.includes(fmt)) {
+      const d = clean(raw).replace(/\s+/g, '');
+      const g14 = fmt === 'upc_e' ? '' : (/^(\d{8}|\d{12,14})$/.test(d) ? d.padStart(14, '0') : '');
+      if (fmt === 'upc_e' ? !/^\d{6,8}$/.test(d) : !gtinOk(g14)) return Object.assign(base, { kind: 'bad' });
+      if (fmt === 'itf' && d.length !== 14) return Object.assign(base, { kind: 'bad' });
+      return Object.assign(base, { kind: 'product', gtin: g14 });
+    }
+    const g = parseGS1(raw, LINEAR.includes(fmt));
     if (g) {
       if ((g['01'] && !gtinOk(g['01'])) || !dateOk(g['17']) || !dateOk(g['11'])) return Object.assign(base, { kind: 'bad' });
       const r = Object.assign(base, {
@@ -148,7 +164,7 @@
       return r;
     }
     const c = clean(raw);
-    if (/^[A-Z0-9]{6,15}$/i.test(c) && /\d{5}/.test(c)) {
+    if (/^[A-Z0-9]{6,15}$/i.test(c) && /\d{5}/.test(c) && !LOT_RE.test(c)) {
       return Object.assign(base, { kind: 'serial', serial: c });
     }
     const t = parseText(raw);
@@ -173,7 +189,12 @@
     return 'ok';
   }
 
-  const api = { gtinOk, parse, fullContent, parseGS1, powerFromLot, fmtPower, yymmddToExpiry, expiryStatus, GS };
+  // Display name of a code type
+  const NAMES = { data_matrix: 'DataMatrix', qr_code: 'QR code', code_128: 'Code 128', code_39: 'Code 39', code_93: 'Code 93', codabar: 'Codabar',
+    ean_13: 'EAN-13', ean_8: 'EAN-8', upc_a: 'UPC-A', upc_e: 'UPC-E', itf: 'ITF-14', pdf417: 'PDF417', aztec: 'Aztec', typed: 'Typed or USB scanner' };
+  function fmtName(fmt, kind) { return fmt === 'code_128' && kind === 'udi' ? 'GS1-128' : (NAMES[fmt] || ''); }
+
+  const api = { gtinOk, parse, fullContent, parseGS1, powerFromLot, fmtPower, yymmddToExpiry, expiryStatus, fmtName, LINEAR, GS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.IOLParser = api;
 })(typeof window !== 'undefined' ? window : globalThis);

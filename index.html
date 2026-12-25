@@ -207,6 +207,7 @@
   #list .facts b{font-size:16px;font-variant-numeric:tabular-nums}
   #list .exp{font-size:15px}
   .tag{font-size:13px;font-weight:700;padding:2px 8px;border-radius:6px;white-space:nowrap}
+  .ctype{font-size:13.5px;font-weight:700;color:var(--muted)}
   .t-exp{background:var(--badbg);color:var(--bad)} .t-short{background:var(--warnbg);color:var(--warn)} .t-inc{background:var(--mint);color:var(--ink)}
   #list .edit{display:grid;place-items:center;width:44px;height:44px;border-radius:10px;border:0;background:none;color:var(--muted);cursor:pointer}
   #list li.empty,#libList li.empty{display:block;text-align:center;color:var(--muted);padding:28px 8px;border:0}
@@ -330,7 +331,7 @@
       <div id="engine"></div>
       <label id="zoomWrap">Zoom <input type="range" id="zoom" step="0.1"></label>
       <div id="camMsg">
-        <p>Aim the frame at the square code on the front label of each box. Every new box beeps once.</p>
+        <p>Aim the frame at the square code or the barcode on each box. Every new box beeps once.</p>
         <button type="button" class="btn primary" id="startBtn"><svg class="i" aria-hidden="true"><use href="#i-scan"/></svg>Start scanning</button>
       </div>
     </div>
@@ -481,6 +482,7 @@
     <div class="group">
       <h2><svg class="i" aria-hidden="true"><use href="#i-gear"/></svg>Settings</h2>
       <label class="sw" style="margin-top:6px">Beep on each scan <input type="checkbox" switch id="soundSw" checked></label>
+      <label class="sw">Read normal barcodes too (Code 128, EAN, UPC) <input type="checkbox" switch id="barsSw" checked></label>
       <p class="meta" id="appVer">IOL Scanner</p>
     </div>
   </div>
@@ -565,9 +567,9 @@
 <script>
   if (!('switch' in HTMLInputElement.prototype)) import('./vendor/input-switch-polyfill.js').catch(() => {});
 </script>
-<script src="parser.js?v=15"></script>
-<script src="store.js?v=15"></script>
-<script src="xlsx.mini.min.js?v=15"></script>
-<script src="app.js?v=15"></script>
+<script src="parser.js?v=16"></script>
+<script src="store.js?v=16"></script>
+<script src="xlsx.mini.min.js?v=16"></script>
+<script src="app.js?v=16"></script>
 </body>
 </html>
